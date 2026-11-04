@@ -2,7 +2,27 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 
 class FirebaseErrorHandler {
+  static const String recruiterEmailErrorMessage =
+      'This email is already linked to a Recruiter account. Please use a different email address to register as a Candidate.';
+  static const String recruiterPhoneErrorMessage =
+      'This phone number is already linked to a Recruiter account. Please use a different phone number to register as a Candidate.';
+
   static String getMessage(Object error) {
+    // Check for recruiter duplicate email/phone specifically first
+    final rawMsg = (error is FirebaseFunctionsException)
+        ? error.message
+        : (error is FirebaseAuthException
+            ? error.message
+            : error.toString());
+    final lower = (rawMsg ?? '').toLowerCase();
+    if (lower.contains('recruiter') && (lower.contains('email') || lower.contains('mail'))) {
+      return recruiterEmailErrorMessage;
+    }
+    if (lower.contains('recruiter') &&
+        (lower.contains('phone') || lower.contains('mobile') || lower.contains('number'))) {
+      return recruiterPhoneErrorMessage;
+    }
+
     if (error is FirebaseFunctionsException || error is FirebaseAuthException) {
       final code = error is FirebaseFunctionsException
           ? error.code
@@ -80,7 +100,9 @@ class FirebaseErrorHandler {
             : 'Too many attempts. Please wait a few minutes and try again.';
       case 'credential-already-in-use':
       case 'phone-number-already-exists':
-        return 'This mobile number is already registered to another account.';
+        return friendlyServer?.isNotEmpty == true
+            ? friendlyServer!
+            : 'This mobile number is already registered to another account.';
       case 'invalid-phone-number':
         return 'Please enter a valid mobile number.';
       case 'invalid-verification-code':
@@ -94,7 +116,9 @@ class FirebaseErrorHandler {
       case 'weak-password':
         return 'Password is too weak. Use at least 6 characters.';
       case 'wrong-role':
-        return 'This account cannot be used in the candidate app.';
+        return friendlyServer?.isNotEmpty == true
+            ? friendlyServer!
+            : 'This account cannot be used in the candidate app.';
       case 'requires-recent-login':
         return 'For your security, sign out, sign in again, then update your mobile number.';
       case 'internal':

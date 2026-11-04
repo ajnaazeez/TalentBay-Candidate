@@ -305,7 +305,7 @@ class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
                               crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 Text(
-                                  '${job.jobLocation.city}, ${job.jobLocation.country}'
+                                  (job.location.isNotEmpty ? job.location : '${job.jobLocation.city}, ${job.jobLocation.country}')
                                       .toUpperCase(),
                                   style: TextStyle(
                                     fontSize: 12,
@@ -640,7 +640,7 @@ class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
   }
 
   Widget _buildMinimalInfoGrid(BuildContext context, JobModel job) {
-    final currency = job.salary.currency;
+    final currency = job.salary.currency.isNotEmpty ? job.salary.currency : 'INR';
     final minSalary = job.salary.min.toStringAsFixed(0);
     final maxSalary = job.salary.max.toStringAsFixed(0);
 

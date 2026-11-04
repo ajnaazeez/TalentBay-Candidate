@@ -15,6 +15,7 @@ import '../../features/jobs/views/job_details_screen.dart';
 import '../../features/home/views/invitations_screen.dart';
 import '../../features/notifications/views/notification_screen.dart';
 import '../../features/assessment/views/career_readiness_screen.dart';
+import '../../features/candidate/views/ai_cv/ai_cv_input_screen.dart';
 
 class _RouterRefresh extends ChangeNotifier {
   _RouterRefresh(Ref ref) {
@@ -146,6 +147,10 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/notifications',
         builder: (context, state) => const NotificationScreen(),
+      ),
+      GoRoute(
+        path: '/ai-cv-creation',
+        builder: (context, state) => const AiCvInputScreen(),
       ),
       GoRoute(
         path: '/career-readiness',

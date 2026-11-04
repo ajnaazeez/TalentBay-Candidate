@@ -287,7 +287,7 @@ class JobCard extends ConsumerWidget {
                     _buildMinimalSeperator(),
                     _buildMinimalInfo(
                       context,
-                      '${job.jobLocation.city}, ${job.jobLocation.country}',
+                      job.location.isNotEmpty ? job.location : '${job.jobLocation.city}, ${job.jobLocation.country}',
                     ),
                     _buildMinimalSeperator(),
                     _buildMinimalInfo(context, job.employmentType),
@@ -373,7 +373,7 @@ class JobCard extends ConsumerWidget {
   }
 
   String _formatSalary(JobSalary salary) {
-    final currency = salary.currency;
+    final currency = salary.currency.isNotEmpty ? salary.currency : 'INR';
     final min = salary.min;
     final max = salary.max;
 

@@ -26,6 +26,68 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
   bool _isPasswordVisible = false;
   bool _agreedToTerms = false;
   String _fullPhoneNumber = '';
+  String? _emailError;
+  String? _phoneError;
+
+  @override
+  void initState() {
+    super.initState();
+    _emailController.addListener(_onEmailChanged);
+    _phoneController.addListener(_onPhoneChanged);
+  }
+
+  void _onEmailChanged() {
+    if (_emailError != null) {
+      setState(() => _emailError = null);
+    }
+  }
+
+  void _onPhoneChanged() {
+    if (_phoneError != null) {
+      setState(() => _phoneError = null);
+    }
+  }
+
+  @override
+  void dispose() {
+    _emailController.removeListener(_onEmailChanged);
+    _phoneController.removeListener(_onPhoneChanged);
+    _emailController.dispose();
+    _passwordController.dispose();
+    _firstNameController.dispose();
+    _lastNameController.dispose();
+    _phoneController.dispose();
+    super.dispose();
+  }
+
+  void _showRecruiterDuplicateDialog(String message) {
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        title: const Row(
+          children: [
+            Icon(Icons.error_outline, color: Colors.redAccent, size: 24),
+            SizedBox(width: 8),
+            Text('Account Notice',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          ],
+        ),
+        content: Text(
+          message,
+          style: const TextStyle(fontSize: 14, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('OK',
+                style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
 
   Future<void> _signUp() async {
     final email = _emailController.text.trim();
@@ -83,10 +145,20 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
       }
     }
 
+    setState(() {
+      _emailError = null;
+      _phoneError = null;
+    });
+
     // Send Email OTP first for email verification
     final sent = await ref
         .read(authControllerProvider.notifier)
-        .sendEmailOtp(context, email);
+        .sendEmailOtp(
+          context,
+          email,
+          phoneNumber: normalizedPhone,
+          showErrorSnackBar: false,
+        );
 
     if (sent && mounted) {
       context.push(
@@ -104,6 +176,33 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
           },
         },
       );
+    } else if (mounted) {
+      final error = ref.read(authControllerProvider).error;
+      if (error != null) {
+        final errorMsg = FirebaseErrorHandler.getMessage(error);
+        final lower = errorMsg.toLowerCase();
+        if (lower.contains('recruiter') && (lower.contains('email') || lower.contains('mail'))) {
+          const msg = FirebaseErrorHandler.recruiterEmailErrorMessage;
+          setState(() {
+            _emailError = msg;
+          });
+          _showRecruiterDuplicateDialog(msg);
+        } else if (lower.contains('recruiter') &&
+            (lower.contains('phone') || lower.contains('mobile') || lower.contains('number'))) {
+          const msg = FirebaseErrorHandler.recruiterPhoneErrorMessage;
+          setState(() {
+            _phoneError = msg;
+          });
+          _showRecruiterDuplicateDialog(msg);
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(errorMsg),
+              backgroundColor: Colors.red[700],
+            ),
+          );
+        }
+      }
     }
   }
 
@@ -204,9 +303,32 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                       label: 'Email',
                       textColor: textColor,
                       subTextColor: subTextColor,
-                      borderColor: borderColor,
+                      borderColor: _emailError != null ? Colors.redAccent : borderColor,
                       keyboardType: TextInputType.emailAddress,
                     ),
+                    if (_emailError != null) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(Icons.error_outline,
+                              size: 16, color: Colors.redAccent),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _emailError!,
+                              key: const Key('recruiter_email_error_text'),
+                              style: const TextStyle(
+                                color: Colors.redAccent,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                height: 1.3,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 24),
 
                     _buildTextField(
@@ -248,13 +370,21 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                       ),
                       decoration: InputDecoration(
                         labelText: 'Mobile Number (Optional)',
-                        labelStyle: TextStyle(color: subTextColor),
+                        labelStyle: TextStyle(
+                            color: _phoneError != null
+                                ? Colors.redAccent
+                                : subTextColor),
                         enabledBorder: UnderlineInputBorder(
-                          borderSide: BorderSide(color: borderColor),
+                          borderSide: BorderSide(
+                              color: _phoneError != null
+                                  ? Colors.redAccent
+                                  : borderColor),
                         ),
                         focusedBorder: UnderlineInputBorder(
                           borderSide: BorderSide(
-                            color: AppColors.primaryBrand,
+                            color: _phoneError != null
+                                ? Colors.redAccent
+                                : AppColors.primaryBrand,
                             width: 1.5,
                           ),
                         ),
@@ -264,8 +394,36 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                       languageCode: "en",
                       onChanged: (phone) {
                         _fullPhoneNumber = phone.completeNumber;
+                        if (_phoneError != null) {
+                          setState(() {
+                            _phoneError = null;
+                          });
+                        }
                       },
                     ),
+                    if (_phoneError != null) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(Icons.error_outline,
+                              size: 16, color: Colors.redAccent),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _phoneError!,
+                              key: const Key('recruiter_phone_error_text'),
+                              style: const TextStyle(
+                                color: Colors.redAccent,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                height: 1.3,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
 
                     const SizedBox(height: 32),
 
@@ -384,11 +542,14 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                       ),
                     ),
                     const SizedBox(height: 24),
-                    if (authState.hasError && !authState.isLoading)
+                    if (authState.hasError &&
+                        !authState.isLoading &&
+                        _emailError == null &&
+                        _phoneError == null)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 16.0),
                         child: Text(
-                          'Error: ${FirebaseErrorHandler.getMessage(authState.error!)}',
+                          FirebaseErrorHandler.getMessage(authState.error!),
                           style: const TextStyle(
                             color: Colors.redAccent,
                             fontSize: 12,

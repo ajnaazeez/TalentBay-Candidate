@@ -10,14 +10,24 @@ import 'package:talentbay_candidate/features/payment/utils/apple_subscription_of
 import '../../../core/theme/app_colors.dart';
 
 class SubscriptionPromptDialog extends ConsumerWidget {
-  const SubscriptionPromptDialog({super.key});
+  final String? customTitle;
+  final String? customMessage;
 
-  static Future<T?> show<T>(BuildContext context, {bool barrierDismissible = true}) {
+  const SubscriptionPromptDialog({
+    super.key,
+    this.customTitle,
+    this.customMessage,
+  });
+
+  static Future<T?> show<T>(BuildContext context, {bool barrierDismissible = true, String? customTitle, String? customMessage}) {
     return showDialog<T>(
       context: context,
       barrierColor: Colors.black.withOpacity(0.95), // Highly opaque to prevent background text visibility
       barrierDismissible: barrierDismissible,
-      builder: (context) => const SubscriptionPromptDialog(),
+      builder: (context) => SubscriptionPromptDialog(
+        customTitle: customTitle,
+        customMessage: customMessage,
+      ),
     );
   }
 
@@ -53,16 +63,16 @@ class SubscriptionPromptDialog extends ConsumerWidget {
 
     final isTrialActive = user?.isTrialActive ?? false;
     final isTrialExpired = hasUsedTrial && (user?.isPremium != true);
-    final titleText = isTrialActive
+    final titleText = customTitle ?? (isTrialActive
         ? 'FREE 7-DAY TRIAL ACTIVE'
         : (isTrialExpired
             ? 'YOUR 7-DAY FREE TRIAL HAS EXPIRED'
-            : 'PREMIUM MEMBER');
-    final subtitleText = isTrialActive
+            : 'PREMIUM MEMBER'));
+    final subtitleText = customMessage ?? (isTrialActive
         ? 'You have an active free 7-day trial. Paid subscription options below are available when your trial ends.'
         : (isTrialExpired
             ? 'Subscribe to keep full access to skill assessments, AI guidance, and recruiter messaging.'
-            : 'Full access to all features. Cancel anytime.');
+            : 'Full access to all features. Cancel anytime.'));
 
     String getDisplayPrice(Map<String, dynamic> plan) {
       if (Platform.isAndroid) {

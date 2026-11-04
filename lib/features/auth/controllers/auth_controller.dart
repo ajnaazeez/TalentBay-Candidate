@@ -917,16 +917,18 @@ class AuthController extends AsyncNotifier<void> {
 
   Future<bool> sendEmailOtp(
     BuildContext context,
-    String email,
-  ) async {
+    String email, {
+    String? phoneNumber,
+    bool showErrorSnackBar = true,
+  }) async {
     state = const AsyncValue.loading();
     bool success = false;
     state = await AsyncValue.guard(() async {
-      await _authRepository.sendEmailOtp(email);
+      await _authRepository.sendEmailOtp(email, phoneNumber: phoneNumber);
       success = true;
     });
 
-    if (state.hasError) {
+    if (state.hasError && showErrorSnackBar) {
       _showError(context, state.error ?? 'Could not send the verification code.');
     }
     return success;

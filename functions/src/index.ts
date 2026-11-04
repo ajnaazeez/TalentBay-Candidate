@@ -1950,18 +1950,84 @@ export const sendEmailOtp = onCall(
   async (request) => {
     const data = request.data;
     const email = (data?.email || "").trim().toLowerCase();
+    const phoneNumber = (data?.phoneNumber || "").toString().trim();
     if (!email || !email.includes("@")) {
       throw new HttpsError("invalid-argument", "A valid email address is required.");
     }
 
-    // Check if email already registered in auth or users collection
+    // 1. Check if email already registered in auth or users collection
     try {
       const existingUser = await admin.auth().getUserByEmail(email).catch(() => null);
       if (existingUser) {
+        const [userDoc, recruiterDoc] = await Promise.all([
+          db.collection("users").doc(existingUser.uid).get(),
+          db.collection("recruiters").doc(existingUser.uid).get(),
+        ]);
+        const isRecruiter =
+          (userDoc.exists && userDoc.data()?.role === "recruiter") || recruiterDoc.exists;
+        if (isRecruiter) {
+          throw new HttpsError(
+            "already-exists",
+            "This email is already linked to a Recruiter account. Please use a different email address to register as a Candidate."
+          );
+        }
         throw new HttpsError("already-exists", "An account with this email address already exists. Please log in.");
+      }
+
+      const [recruiterByEmail, userByEmail] = await Promise.all([
+        db.collection("recruiters").where("email", "==", email).limit(1).get(),
+        db.collection("users").where("email", "==", email).limit(1).get(),
+      ]);
+      if (
+        recruiterByEmail.docs.length > 0 ||
+        (userByEmail.docs.length > 0 && userByEmail.docs[0].data()?.role === "recruiter")
+      ) {
+        throw new HttpsError(
+          "already-exists",
+          "This email is already linked to a Recruiter account. Please use a different email address to register as a Candidate."
+        );
       }
     } catch (err: any) {
       if (err instanceof HttpsError) throw err;
+    }
+
+    // 2. Check if phone number already registered with recruiter account
+    if (phoneNumber) {
+      try {
+        const normalizedPhone = normalizeStoredPhone(phoneNumber);
+        const variants = phoneLookupVariants(normalizedPhone);
+        let isRecruiterPhone = false;
+
+        if (variants.length > 0) {
+          const recDocs = await db.collection("recruiters").where("phoneNumber", "in", variants).limit(1).get();
+          if (recDocs.docs.length > 0) {
+            isRecruiterPhone = true;
+          }
+        }
+
+        if (!isRecruiterPhone) {
+          const matches = await findCandidateIdsForPhone(normalizedPhone);
+          for (const uid of matches) {
+            const [uDoc, rDoc] = await Promise.all([
+              db.collection("users").doc(uid).get(),
+              db.collection("recruiters").doc(uid).get(),
+            ]);
+            if ((uDoc.exists && uDoc.data()?.role === "recruiter") || rDoc.exists) {
+              isRecruiterPhone = true;
+              break;
+            }
+          }
+        }
+
+        if (isRecruiterPhone) {
+          throw new HttpsError(
+            "already-exists",
+            "This phone number is already linked to a Recruiter account. Please use a different phone number to register as a Candidate."
+          );
+        }
+      } catch (err: any) {
+        if (err instanceof HttpsError) throw err;
+      }
     }
 
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
@@ -2598,6 +2664,18 @@ export const syncVerifiedPhone = onCall(
       if (await authUserHasEmail(id)) otherRealAccounts.push(id);
     }
     if (otherRealAccounts.length > 0) {
+      for (const otherId of otherRealAccounts) {
+        const [uDoc, rDoc] = await Promise.all([
+          db.collection("users").doc(otherId).get(),
+          db.collection("recruiters").doc(otherId).get(),
+        ]);
+        if ((uDoc.exists && uDoc.data()?.role === "recruiter") || rDoc.exists) {
+          throw new HttpsError(
+            "already-exists",
+            "This phone number is already linked to a Recruiter account. Please use a different phone number to register as a Candidate."
+          );
+        }
+      }
       throw new HttpsError(
         "already-exists",
         "This mobile number is already registered to another account. Sign in with that account, or use a different number."
@@ -2613,6 +2691,16 @@ export const syncVerifiedPhone = onCall(
 
     if (phoneOwner && phoneOwner.uid !== uid) {
       if (!(await isDisposablePhoneUser(phoneOwner.uid))) {
+        const [uDoc, rDoc] = await Promise.all([
+          db.collection("users").doc(phoneOwner.uid).get(),
+          db.collection("recruiters").doc(phoneOwner.uid).get(),
+        ]);
+        if ((uDoc.exists && uDoc.data()?.role === "recruiter") || rDoc.exists) {
+          throw new HttpsError(
+            "already-exists",
+            "This phone number is already linked to a Recruiter account. Please use a different phone number to register as a Candidate."
+          );
+        }
         throw new HttpsError(
           "already-exists",
           "This mobile number is already registered to another account."
@@ -2673,13 +2761,16 @@ export const loginWithPhoneOtp = onCall(
         );
       }
 
-      const userDoc = await db.collection("users").doc(primaryUid).get();
-      const candidateDoc = await db.collection("candidates").doc(primaryUid).get();
+      const [userDoc, candidateDoc, recruiterDoc] = await Promise.all([
+        db.collection("users").doc(primaryUid).get(),
+        db.collection("candidates").doc(primaryUid).get(),
+        db.collection("recruiters").doc(primaryUid).get(),
+      ]);
       const role = userDoc.data()?.role;
-      if (role && role !== "candidate" && !candidateDoc.exists) {
+      if ((role && role !== "candidate" && !candidateDoc.exists) || recruiterDoc.exists) {
         throw new HttpsError(
           "permission-denied",
-          "This mobile number belongs to an account that cannot be used in the candidate app."
+          "This phone number is already linked to a Recruiter account. Please use a different phone number to register as a Candidate."
         );
       }
 
@@ -3241,4 +3332,4 @@ export const startCandidateFreeTrial = onCall(
   }
 );
 
-
+export * from "./ai_cv";

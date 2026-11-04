@@ -18,6 +18,11 @@ import 'widgets/edit_job_preference_dialog.dart';
 import 'widgets/edit_skills_dialog.dart';
 import 'widgets/edit_summary_dialog.dart';
 import 'widgets/resume_section.dart';
+import 'widgets/resume_pdf_viewer_screen.dart';
+import '../models/ai_cv_model.dart';
+import '../controllers/ai_cv_controller.dart';
+import 'ai_cv/ai_cv_preview_screen.dart';
+import '../utils/ats_cv_pdf_generator.dart';
 import '../../assessment/repositories/assessment_repository.dart';
 import '../../assessment/models/assessment_model.dart';
 import '../../jobs/repositories/job_repository.dart';
@@ -56,6 +61,16 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
     // Recalculate profile completion on load
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _recalculateProfileCompletion();
+      final candidate = ref.read(candidateControllerProvider).value;
+      if (candidate != null) {
+        if (candidate.latestGeneratedCv != null) {
+          try {
+            final cv = AiCvModel.fromMap(candidate.latestGeneratedCv!);
+            ref.read(aiCvControllerProvider.notifier).setCurrentCv(cv);
+          } catch (_) {}
+        }
+        ref.read(aiCvControllerProvider.notifier).loadLatestCv(candidate.uid);
+      }
     });
   }
 
@@ -278,7 +293,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
       body: candidateState.when(
         data: (candidate) {
           if (candidate == null) {
-            final user = FirebaseAuth.instance.currentUser;
+            User? user;
+            try {
+              user = FirebaseAuth.instance.currentUser;
+            } catch (_) {}
             if (user != null) {
               return Center(
                 child: CircularProgressIndicator(color: AppColors.primaryBrand),
@@ -354,6 +372,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                           _buildDesiredJobs(candidate),
                           const SizedBox(height: 32),
                           _buildAttachedCV(candidate),
+                          const SizedBox(height: 32),
+                          _buildAiGeneratedCv(candidate),
                           const SizedBox(height: 40),
                         ],
                       ),
@@ -462,7 +482,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
 
   Widget _buildStatsCards(CandidateModel candidate) {
     final theme = Theme.of(context);
-    final user = FirebaseAuth.instance.currentUser;
+    User? user;
+    try {
+      user = FirebaseAuth.instance.currentUser;
+    } catch (_) {}
     if (user == null) {
       return const SizedBox.shrink();
     }
@@ -1483,6 +1506,474 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                 ),
               ],
             ),
+    );
+  }
+
+  Widget _buildAiGeneratedCv(CandidateModel candidate) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final primaryColor = isDark ? AppColors.primaryDark : AppColors.primaryLight;
+    final hasPremium = candidate.hasActivePaidPremium;
+    final aiCvState = ref.watch(aiCvControllerProvider);
+    final savedCv = aiCvState.latestSavedCv ??
+        (candidate.latestGeneratedCv != null
+            ? AiCvModel.fromMap(candidate.latestGeneratedCv!)
+            : null);
+
+    return _buildSectionCard(
+      title: 'AI Generated CV',
+      content: savedCv != null
+          ? Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                border: Border.all(
+                  color: isDark ? AppColors.borderDark : AppColors.borderLight,
+                ),
+                borderRadius: BorderRadius.circular(12),
+                color: isDark ? AppColors.cardDark : AppColors.cardLight,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: primaryColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Icon(
+                          Icons.auto_awesome,
+                          color: primaryColor,
+                          size: 22,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    savedCv.targetJobRole.isNotEmpty
+                                        ? savedCv.targetJobRole
+                                        : 'ATS Resume',
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w600,
+                                      color: isDark
+                                          ? AppColors.textMainDark
+                                          : AppColors.textMainLight,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.successLight.withValues(alpha: 0.12),
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: AppColors.successLight.withValues(alpha: 0.4),
+                                    ),
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.check_circle,
+                                        size: 12,
+                                        color: AppColors.successLight,
+                                      ),
+                                      SizedBox(width: 4),
+                                      Text(
+                                        'Saved',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                          color: AppColors.successLight,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                if (!hasPremium) ...[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.orangeAccent.withValues(alpha: 0.12),
+                                      borderRadius: BorderRadius.circular(6),
+                                      border: Border.all(
+                                        color: AppColors.orangeAccent.withValues(alpha: 0.4),
+                                      ),
+                                    ),
+                                    child: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.lock_outline,
+                                          size: 12,
+                                          color: AppColors.orangeAccent,
+                                        ),
+                                        SizedBox(width: 4),
+                                        Text(
+                                          'Premium Inactive',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.bold,
+                                            color: AppColors.orangeAccent,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              savedCv.targetIndustry.isNotEmpty
+                                  ? '${savedCv.targetIndustry} • Single-Column ATS Format'
+                                  : '100% Machine-Readable Single-Column ATS Format',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: isDark
+                                    ? AppColors.textSubDark
+                                    : AppColors.textSubLight,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          icon: const Icon(Icons.visibility_outlined, size: 14),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('Open', style: TextStyle(fontSize: 12)),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+                            side: BorderSide(
+                              color: isDark ? AppColors.borderDark : AppColors.borderLight,
+                            ),
+                          ),
+                          onPressed: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (context) => ResumePdfViewerScreen(
+                                  title: 'AI Generated CV',
+                                  fileName: 'ATS_Resume_${savedCv.fullName.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_')}.pdf',
+                                  buildPdf: (format) => AtsCvPdfGenerator.generatePdfBytes(savedCv),
+                                  onEdit: () {
+                                    if (!candidate.hasActivePaidPremium) {
+                                      SubscriptionPromptDialog.show(
+                                        context,
+                                        customTitle: 'PREMIUM REQUIRED',
+                                        customMessage:
+                                            'Editing and regenerating AI CVs requires an active Premium subscription. Upgrade to edit your saved CV.',
+                                      );
+                                      return;
+                                    }
+                                    ref.read(aiCvControllerProvider.notifier).setCurrentCv(savedCv);
+                                    context.push('/ai-cv-creation');
+                                  },
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          icon: const Icon(Icons.download_outlined, size: 14),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('Download', style: TextStyle(fontSize: 12)),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+                            side: BorderSide(
+                              color: isDark ? AppColors.borderDark : AppColors.borderLight,
+                            ),
+                          ),
+                          onPressed: () async {
+                            try {
+                              await AtsCvPdfGenerator.downloadAndOpenPdf(savedCv, context);
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: const Text('CV downloaded successfully!'),
+                                    backgroundColor: AppColors.successLight,
+                                    behavior: SnackBarBehavior.floating,
+                                    duration: const Duration(seconds: 2),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                );
+                              }
+                            } catch (_) {
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: const Text('Failed to download CV. Please try again.'),
+                                    backgroundColor: AppColors.error,
+                                    behavior: SnackBarBehavior.floating,
+                                    duration: const Duration(seconds: 3),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                );
+                              }
+                            }
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          icon: const Icon(Icons.edit_outlined, size: 14),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('Edit', style: TextStyle(fontSize: 12)),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+                            side: BorderSide(
+                              color: isDark ? AppColors.borderDark : AppColors.borderLight,
+                            ),
+                          ),
+                          onPressed: () {
+                            if (!candidate.hasActivePaidPremium) {
+                              SubscriptionPromptDialog.show(
+                                context,
+                                customTitle: 'PREMIUM REQUIRED',
+                                customMessage:
+                                    'Editing and regenerating AI CVs requires an active Premium subscription. Upgrade to edit your saved CV.',
+                              );
+                              return;
+                            }
+                            ref.read(aiCvControllerProvider.notifier).setCurrentCv(savedCv);
+                            context.push('/ai-cv-creation');
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            )
+          : (hasPremium
+              ? Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                      color: isDark ? AppColors.borderDark : AppColors.borderLight,
+                    ),
+                    borderRadius: BorderRadius.circular(12),
+                    color: isDark ? AppColors.cardDark : AppColors.cardLight,
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: primaryColor.withValues(alpha: 0.12),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          Icons.auto_awesome,
+                          color: primaryColor,
+                          size: 22,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Create CV with AI',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                                color: isDark
+                                    ? AppColors.textMainDark
+                                    : AppColors.textMainLight,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Generate a professional ATS-friendly resume using AI.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: isDark
+                                    ? AppColors.textSubDark
+                                    : AppColors.textSubLight,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => context.push('/ai-cv-creation'),
+                        style: TextButton.styleFrom(
+                          foregroundColor: primaryColor,
+                        ),
+                        child: const Text('Create'),
+                      ),
+                    ],
+                  ),
+                )
+              : Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                      color: isDark ? AppColors.borderDark : AppColors.borderLight,
+                    ),
+                    borderRadius: BorderRadius.circular(12),
+                    color: isDark ? AppColors.cardDark : AppColors.cardLight,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: primaryColor.withValues(alpha: 0.12),
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              Icons.auto_awesome,
+                              color: primaryColor,
+                              size: 22,
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Text(
+                                      'AI Generated CV',
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w600,
+                                        color: isDark
+                                            ? AppColors.textMainDark
+                                            : AppColors.textMainLight,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: AppColors.orangeAccent.withValues(alpha: 0.12),
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(
+                                          color: AppColors.orangeAccent.withValues(alpha: 0.4),
+                                        ),
+                                      ),
+                                      child: const Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.workspace_premium,
+                                            size: 12,
+                                            color: AppColors.orangeAccent,
+                                          ),
+                                          SizedBox(width: 4),
+                                          Text(
+                                            'Premium Feature',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.bold,
+                                              color: AppColors.orangeAccent,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Create professional, ATS-friendly resumes using AI and improve your job application chances.',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: isDark
+                                        ? AppColors.textSubDark
+                                        : AppColors.textSubLight,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          icon: const Icon(Icons.lock_open_rounded, size: 16),
+                          label: const Text(
+                            'Unlock with Premium',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                          ),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: primaryColor,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                          ),
+                          onPressed: () {
+                            SubscriptionPromptDialog.show(
+                              context,
+                              customTitle: 'AI CV CREATION (PREMIUM)',
+                              customMessage:
+                                  'AI CV Creation is an exclusive Premium feature. Upgrade to Premium to generate ATS-optimized resumes.',
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                )),
     );
   }
 

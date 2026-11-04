@@ -1,4 +1,18 @@
 "use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __exportStar = (this && this.__exportStar) || function(m, exports) {
+    for (var p in m) if (p !== "default" && !Object.prototype.hasOwnProperty.call(exports, p)) __createBinding(exports, m, p);
+};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.startCandidateFreeTrial = exports.onCandidateCreated = exports.getCareerReadinessGuidance = exports.loginWithPhoneOtp = exports.syncVerifiedPhone = exports.reconcileMyPayments = exports.confirmRazorpayPayment = exports.verifyEmailOtp = exports.sendEmailOtp = exports.verifyRazorpayPayment = exports.createRazorpayOrder = exports.deleteUserAccount = exports.getRelatedSkills = exports.generateAssessmentQuestions = exports.enhanceText = exports.bulkPostJobs = exports.generateJobDescription = exports.onMessageCreated = void 0;
 exports.sanitizeEnhancedText = sanitizeEnhancedText;
@@ -1646,21 +1660,73 @@ exports.verifyRazorpayPayment = (0, https_1.onCall)({ region: "us-central1", sec
     };
 });
 exports.sendEmailOtp = (0, https_1.onCall)({ region: "us-central1", secrets: ["SMTP_USER", "SMTP_PASS"] }, async (request) => {
+    var _a, _b, _c;
     const data = request.data;
     const email = ((data === null || data === void 0 ? void 0 : data.email) || "").trim().toLowerCase();
+    const phoneNumber = ((data === null || data === void 0 ? void 0 : data.phoneNumber) || "").toString().trim();
     if (!email || !email.includes("@")) {
         throw new https_1.HttpsError("invalid-argument", "A valid email address is required.");
     }
-    // Check if email already registered in auth or users collection
+    // 1. Check if email already registered in auth or users collection
     try {
         const existingUser = await admin.auth().getUserByEmail(email).catch(() => null);
         if (existingUser) {
+            const [userDoc, recruiterDoc] = await Promise.all([
+                db.collection("users").doc(existingUser.uid).get(),
+                db.collection("recruiters").doc(existingUser.uid).get(),
+            ]);
+            const isRecruiter = (userDoc.exists && ((_a = userDoc.data()) === null || _a === void 0 ? void 0 : _a.role) === "recruiter") || recruiterDoc.exists;
+            if (isRecruiter) {
+                throw new https_1.HttpsError("already-exists", "This email is already linked to a Recruiter account. Please use a different email address to register as a Candidate.");
+            }
             throw new https_1.HttpsError("already-exists", "An account with this email address already exists. Please log in.");
+        }
+        const [recruiterByEmail, userByEmail] = await Promise.all([
+            db.collection("recruiters").where("email", "==", email).limit(1).get(),
+            db.collection("users").where("email", "==", email).limit(1).get(),
+        ]);
+        if (recruiterByEmail.docs.length > 0 ||
+            (userByEmail.docs.length > 0 && ((_b = userByEmail.docs[0].data()) === null || _b === void 0 ? void 0 : _b.role) === "recruiter")) {
+            throw new https_1.HttpsError("already-exists", "This email is already linked to a Recruiter account. Please use a different email address to register as a Candidate.");
         }
     }
     catch (err) {
         if (err instanceof https_1.HttpsError)
             throw err;
+    }
+    // 2. Check if phone number already registered with recruiter account
+    if (phoneNumber) {
+        try {
+            const normalizedPhone = normalizeStoredPhone(phoneNumber);
+            const variants = phoneLookupVariants(normalizedPhone);
+            let isRecruiterPhone = false;
+            if (variants.length > 0) {
+                const recDocs = await db.collection("recruiters").where("phoneNumber", "in", variants).limit(1).get();
+                if (recDocs.docs.length > 0) {
+                    isRecruiterPhone = true;
+                }
+            }
+            if (!isRecruiterPhone) {
+                const matches = await findCandidateIdsForPhone(normalizedPhone);
+                for (const uid of matches) {
+                    const [uDoc, rDoc] = await Promise.all([
+                        db.collection("users").doc(uid).get(),
+                        db.collection("recruiters").doc(uid).get(),
+                    ]);
+                    if ((uDoc.exists && ((_c = uDoc.data()) === null || _c === void 0 ? void 0 : _c.role) === "recruiter") || rDoc.exists) {
+                        isRecruiterPhone = true;
+                        break;
+                    }
+                }
+            }
+            if (isRecruiterPhone) {
+                throw new https_1.HttpsError("already-exists", "This phone number is already linked to a Recruiter account. Please use a different phone number to register as a Candidate.");
+            }
+        }
+        catch (err) {
+            if (err instanceof https_1.HttpsError)
+                throw err;
+        }
     }
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
     const otpHash = crypto.createHash("sha256").update(`${email}:${otp}`).digest("hex");
@@ -2193,7 +2259,7 @@ async function choosePrimaryCandidate(ids) {
     throw new https_1.HttpsError("already-exists", "More than one account uses this mobile number. Sign in with your email and password.");
 }
 exports.syncVerifiedPhone = (0, https_1.onCall)({ region: "us-central1" }, async (request) => {
-    var _a, _b, _c, _d;
+    var _a, _b, _c, _d, _e, _f;
     if (!((_a = request.auth) === null || _a === void 0 ? void 0 : _a.uid)) {
         throw new https_1.HttpsError("unauthenticated", "You must be signed in to save a mobile number.");
     }
@@ -2215,17 +2281,33 @@ exports.syncVerifiedPhone = (0, https_1.onCall)({ region: "us-central1" }, async
             otherRealAccounts.push(id);
     }
     if (otherRealAccounts.length > 0) {
+        for (const otherId of otherRealAccounts) {
+            const [uDoc, rDoc] = await Promise.all([
+                db.collection("users").doc(otherId).get(),
+                db.collection("recruiters").doc(otherId).get(),
+            ]);
+            if ((uDoc.exists && ((_e = uDoc.data()) === null || _e === void 0 ? void 0 : _e.role) === "recruiter") || rDoc.exists) {
+                throw new https_1.HttpsError("already-exists", "This phone number is already linked to a Recruiter account. Please use a different phone number to register as a Candidate.");
+            }
+        }
         throw new https_1.HttpsError("already-exists", "This mobile number is already registered to another account. Sign in with that account, or use a different number.");
     }
     let phoneOwner = null;
     try {
         phoneOwner = await admin.auth().getUserByPhoneNumber(phoneNumber);
     }
-    catch (_e) {
+    catch (_g) {
         phoneOwner = null;
     }
     if (phoneOwner && phoneOwner.uid !== uid) {
         if (!(await isDisposablePhoneUser(phoneOwner.uid))) {
+            const [uDoc, rDoc] = await Promise.all([
+                db.collection("users").doc(phoneOwner.uid).get(),
+                db.collection("recruiters").doc(phoneOwner.uid).get(),
+            ]);
+            if ((uDoc.exists && ((_f = uDoc.data()) === null || _f === void 0 ? void 0 : _f.role) === "recruiter") || rDoc.exists) {
+                throw new https_1.HttpsError("already-exists", "This phone number is already linked to a Recruiter account. Please use a different phone number to register as a Candidate.");
+            }
             throw new https_1.HttpsError("already-exists", "This mobile number is already registered to another account.");
         }
     }
@@ -2267,11 +2349,14 @@ exports.loginWithPhoneOtp = (0, https_1.onCall)({ region: "us-central1" }, async
         if (phoneOnlySession) {
             throw new https_1.HttpsError("not-found", "No account uses this mobile number yet. Create an account with email, then add this number in Edit Profile.");
         }
-        const userDoc = await db.collection("users").doc(primaryUid).get();
-        const candidateDoc = await db.collection("candidates").doc(primaryUid).get();
+        const [userDoc, candidateDoc, recruiterDoc] = await Promise.all([
+            db.collection("users").doc(primaryUid).get(),
+            db.collection("candidates").doc(primaryUid).get(),
+            db.collection("recruiters").doc(primaryUid).get(),
+        ]);
         const role = (_a = userDoc.data()) === null || _a === void 0 ? void 0 : _a.role;
-        if (role && role !== "candidate" && !candidateDoc.exists) {
-            throw new https_1.HttpsError("permission-denied", "This mobile number belongs to an account that cannot be used in the candidate app.");
+        if ((role && role !== "candidate" && !candidateDoc.exists) || recruiterDoc.exists) {
+            throw new https_1.HttpsError("permission-denied", "This phone number is already linked to a Recruiter account. Please use a different phone number to register as a Candidate.");
         }
         const digits = normalizedPhone.replace(/\D/g, "").slice(-10);
         if (candidateDoc.exists) {
@@ -2737,4 +2822,5 @@ exports.startCandidateFreeTrial = (0, https_1.onCall)({ region: "us-central1" },
     const result = await (0, entitlement_1.grantInitialTrial)(request.auth.uid, db);
     return result;
 });
+__exportStar(require("./ai_cv"), exports);
 //# sourceMappingURL=index.js.map

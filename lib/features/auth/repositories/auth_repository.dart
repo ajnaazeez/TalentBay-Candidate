@@ -62,7 +62,7 @@ class AuthRepository {
         await _auth.signOut();
         throw FirebaseAuthException(
           code: 'wrong-role',
-          message: 'User is invalid in this application',
+          message: 'This email is already linked to a Recruiter account. Please use a different email address to register as a Candidate.',
         );
       }
 
@@ -122,7 +122,7 @@ class AuthRepository {
           await _auth.signOut();
           throw FirebaseAuthException(
             code: 'wrong-role',
-            message: 'User is invalid in this application',
+            message: 'This email is already linked to a Recruiter account. Please use a different email address to register as a Candidate.',
           );
         }
       } catch (e) {
@@ -439,10 +439,14 @@ class AuthRepository {
     }
   }
 
-  Future<void> sendEmailOtp(String email) async {
+  Future<void> sendEmailOtp(String email, {String? phoneNumber}) async {
     try {
       final callable = _functions.httpsCallable('sendEmailOtp');
-      await callable.call({'email': email});
+      await callable.call({
+        'email': email,
+        if (phoneNumber != null && phoneNumber.trim().isNotEmpty)
+          'phoneNumber': phoneNumber.trim(),
+      });
     } on FirebaseFunctionsException catch (e) {
       throw Exception(e.message ?? 'Failed to send OTP code');
     } catch (e) {

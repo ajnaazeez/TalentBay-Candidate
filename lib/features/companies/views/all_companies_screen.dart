@@ -94,7 +94,9 @@ class _AllCompaniesScreenState extends ConsumerState<AllCompaniesScreen> {
           if (filteredCompanies.isEmpty) {
             return Center(
               child: Text(
-                'No companies found',
+                _searchQuery.isEmpty
+                    ? 'No companies available'
+                    : 'No companies found',
                 style: TextStyle(color: Colors.grey[600], fontSize: 16),
               ),
             );

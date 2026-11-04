@@ -82,6 +82,7 @@ class JobModel {
   final String workMode; // Hybrid, Remote, Onsite
 
   final JobLocation jobLocation;
+  final List<String> locations;
 
   final int vacancies;
   final int officeCount;
@@ -125,6 +126,7 @@ class JobModel {
     required this.employmentType,
     required this.workMode,
     required this.jobLocation,
+    this.locations = const [],
     required this.vacancies,
     this.officeCount = 0,
     required this.experienceRequired,
@@ -158,6 +160,7 @@ class JobModel {
       'employmentType': employmentType,
       'workMode': workMode,
       'jobLocation': jobLocation.toMap(),
+      'locations': locations,
       'vacancies': vacancies,
       'officeCount': officeCount,
       'experienceRequired': experienceRequired.toMap(),
@@ -200,6 +203,15 @@ class JobModel {
       employmentType: map['employmentType'] ?? '',
       workMode: map['workMode'] ?? '',
       jobLocation: JobLocation.fromMap(map['jobLocation'] ?? {}),
+      locations: (map['locations'] is List)
+          ? List<String>.from(
+              (map['locations'] as List)
+                  .map((e) => e?.toString().trim() ?? '')
+                  .where((e) => e.isNotEmpty),
+            )
+          : (map['jobLocation']?['city'] != null && map['jobLocation']['city'].toString().trim().isNotEmpty
+              ? [map['jobLocation']['city'].toString().trim()]
+              : []),
       vacancies: map['vacancies'] ?? 1,
       officeCount: map['officeCount'] ?? 0,
       experienceRequired: JobExperienceRequired.fromMap(
@@ -238,6 +250,7 @@ class JobModel {
       employmentType: employmentType,
       workMode: workMode,
       jobLocation: jobLocation,
+      locations: locations,
       vacancies: vacancies,
       officeCount: officeCount,
       experienceRequired: experienceRequired,
@@ -261,5 +274,15 @@ class JobModel {
 
   // Getters for compatibility or convenience
   String get title => roleName;
-  String get location => '${jobLocation.city}, ${jobLocation.country}';
+  String get location {
+    if (locations.isNotEmpty) {
+      return locations.join(', ');
+    }
+    if (jobLocation.city.isNotEmpty) {
+      return jobLocation.country.isNotEmpty
+          ? '${jobLocation.city}, ${jobLocation.country}'
+          : jobLocation.city;
+    }
+    return '';
+  }
 }

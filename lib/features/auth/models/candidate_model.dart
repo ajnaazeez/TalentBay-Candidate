@@ -70,12 +70,26 @@ class CandidateModel {
   final DateTime? trialStartDate;
   final DateTime? trialExpiryDate;
   final String? appleSubscriptionId;
+  final Map<String, dynamic>? latestGeneratedCv;
 
   /// Returns true if the user currently holds an active, unexpired 7-day free trial.
   bool get isTrialActive {
     if (!isPremium || subscriptionStatus != 'trial') return false;
     if (trialExpiryDate == null) return false;
     return trialExpiryDate!.isAfter(DateTime.now());
+  }
+
+  /// Returns true if the user holds an active, verified paid Premium subscription.
+  /// Free accounts, 7-day free trials, and expired subscriptions return false.
+  bool get hasActivePaidPremium {
+    if (!isPremium) return false;
+    // An active free trial must NOT be treated as an active Premium subscription for AI CV access.
+    if (subscriptionStatus == 'trial') return false;
+    if (subscriptionStatus == 'expired' || subscriptionStatus == 'none') return false;
+    if (subscriptionExpiryDate != null && subscriptionExpiryDate!.isBefore(DateTime.now())) {
+      return false;
+    }
+    return true;
   }
 
   CandidateModel({
@@ -120,6 +134,7 @@ class CandidateModel {
     this.trialStartDate,
     this.trialExpiryDate,
     this.appleSubscriptionId,
+    this.latestGeneratedCv,
   });
 
   Map<String, dynamic> toMap() {
@@ -166,6 +181,7 @@ class CandidateModel {
       if (trialStartDate != null) 'trialStartDate': trialStartDate!.toIso8601String(),
       if (trialExpiryDate != null) 'trialExpiryDate': trialExpiryDate!.toIso8601String(),
       'appleSubscriptionId': appleSubscriptionId,
+      if (latestGeneratedCv != null) 'latestGeneratedCv': latestGeneratedCv,
     };
   }
 
@@ -290,6 +306,9 @@ class CandidateModel {
       trialStartDate: parseNullableDate(map['trialStartDate']),
       trialExpiryDate: parseNullableDate(map['trialExpiryDate']),
       appleSubscriptionId: map['appleSubscriptionId']?.toString(),
+      latestGeneratedCv: (map['latestGeneratedCv'] is Map)
+          ? Map<String, dynamic>.from(map['latestGeneratedCv'] as Map)
+          : null,
     );
   }
 
@@ -335,6 +354,7 @@ class CandidateModel {
     DateTime? trialStartDate,
     DateTime? trialExpiryDate,
     String? appleSubscriptionId,
+    Map<String, dynamic>? latestGeneratedCv,
   }) {
     return CandidateModel(
       uid: uid ?? this.uid,
@@ -380,6 +400,7 @@ class CandidateModel {
       trialStartDate: trialStartDate ?? this.trialStartDate,
       trialExpiryDate: trialExpiryDate ?? this.trialExpiryDate,
       appleSubscriptionId: appleSubscriptionId ?? this.appleSubscriptionId,
+      latestGeneratedCv: latestGeneratedCv ?? this.latestGeneratedCv,
     );
   }
 }

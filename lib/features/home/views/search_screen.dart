@@ -159,13 +159,18 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           query,
         );
         final expMatch = job.experienceLevel.toLowerCase().contains(query);
+        final locationMatch = job.locations.any((l) => l.toLowerCase().contains(query)) ||
+            job.jobLocation.city.toLowerCase().contains(query) ||
+            job.jobLocation.state.toLowerCase().contains(query) ||
+            job.jobLocation.country.toLowerCase().contains(query);
 
         final matchesText =
             query.isEmpty ||
             roleMatch ||
             designationMatch ||
             companyMatch ||
-            expMatch;
+            expMatch ||
+            locationMatch;
 
         // Category Match
         bool matchesCategory = true;
