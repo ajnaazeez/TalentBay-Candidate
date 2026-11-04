@@ -1523,6 +1523,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
       title: 'AI Generated CV',
       content: savedCv != null
           ? Container(
+              clipBehavior: Clip.antiAlias,
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
                 border: Border.all(
@@ -1606,43 +1607,43 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                                     ],
                                   ),
                                 ),
-                                if (!hasPremium) ...[
-                                  const SizedBox(width: 6),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 3,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: AppColors.orangeAccent.withValues(alpha: 0.12),
-                                      borderRadius: BorderRadius.circular(6),
-                                      border: Border.all(
-                                        color: AppColors.orangeAccent.withValues(alpha: 0.4),
-                                      ),
-                                    ),
-                                    child: const Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          Icons.lock_outline,
-                                          size: 12,
-                                          color: AppColors.orangeAccent,
-                                        ),
-                                        SizedBox(width: 4),
-                                        Text(
-                                          'Premium Inactive',
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.bold,
-                                            color: AppColors.orangeAccent,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
                               ],
                             ),
+                            if (!hasPremium) ...[
+                              const SizedBox(height: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.orangeAccent.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(
+                                    color: AppColors.orangeAccent.withValues(alpha: 0.4),
+                                  ),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.lock_outline,
+                                      size: 12,
+                                      color: AppColors.orangeAccent,
+                                    ),
+                                    SizedBox(width: 4),
+                                    Text(
+                                      'Premium Inactive',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                        color: AppColors.orangeAccent,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                             const SizedBox(height: 4),
                             Text(
                               savedCv.targetIndustry.isNotEmpty
@@ -1850,6 +1851,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                   ),
                 )
               : Container(
+                  clipBehavior: Clip.antiAlias,
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
                     border: Border.all(
@@ -1882,58 +1884,55 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Row(
-                                  children: [
-                                    Text(
-                                      'AI Generated CV',
-                                      style: TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w600,
-                                        color: isDark
-                                            ? AppColors.textMainDark
-                                            : AppColors.textMainLight,
-                                      ),
+                                Text(
+                                  'AI Generated CV',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                    color: isDark
+                                        ? AppColors.textMainDark
+                                        : AppColors.textMainLight,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.orangeAccent.withValues(alpha: 0.12),
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: AppColors.orangeAccent.withValues(alpha: 0.4),
                                     ),
-                                    const SizedBox(width: 8),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 2,
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.workspace_premium,
+                                        size: 13,
+                                        color: AppColors.orangeAccent,
                                       ),
-                                      decoration: BoxDecoration(
-                                        color: AppColors.orangeAccent.withValues(alpha: 0.12),
-                                        borderRadius: BorderRadius.circular(6),
-                                        border: Border.all(
-                                          color: AppColors.orangeAccent.withValues(alpha: 0.4),
+                                      SizedBox(width: 4),
+                                      Text(
+                                        'Premium Feature',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                          color: AppColors.orangeAccent,
                                         ),
                                       ),
-                                      child: const Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            Icons.workspace_premium,
-                                            size: 12,
-                                            color: AppColors.orangeAccent,
-                                          ),
-                                          SizedBox(width: 4),
-                                          Text(
-                                            'Premium Feature',
-                                            style: TextStyle(
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.bold,
-                                              color: AppColors.orangeAccent,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
-                                const SizedBox(height: 4),
+                                const SizedBox(height: 8),
                                 Text(
                                   'Create professional, ATS-friendly resumes using AI and improve your job application chances.',
                                   style: TextStyle(
                                     fontSize: 12,
+                                    height: 1.35,
                                     color: isDark
                                         ? AppColors.textSubDark
                                         : AppColors.textSubLight,
