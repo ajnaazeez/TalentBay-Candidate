@@ -35,7 +35,7 @@ class SubscriptionTrialBottomSheet extends ConsumerWidget {
             ? 'RENEW SUBSCRIPTION'
             : 'START 7-DAY FREE TRIAL');
     final subtitleText = isTrialActive
-        ? 'You have full access to skill assessments, career guidance, and direct recruiter chat.'
+        ? 'You have full access to skill assessments, career guidance, and direct recruiter chat. Upgrade anytime to unlock watermark-free CV exports.'
         : (hasUsedTrial
             ? 'Renew your subscription to keep your Premium access.'
             : 'Get 7 days of completely free Premium access. No payment details required.');
@@ -133,7 +133,7 @@ class SubscriptionTrialBottomSheet extends ConsumerWidget {
                       },
                       icon: const Icon(Icons.visibility_outlined, size: 16),
                       label: const Text(
-                        'VIEW ALL SUBSCRIPTION PLANS',
+                        'UPGRADE TO PREMIUM',
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.bold,

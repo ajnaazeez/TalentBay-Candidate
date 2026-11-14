@@ -121,9 +121,17 @@ class AiCvController extends Notifier<AiCvState> {
 
       return generatedCv;
     } catch (e) {
+      final errStr = e.toString().toLowerCase();
+      final isPermDenied = errStr.contains('permission-denied') ||
+          errStr.contains('unauthenticated') ||
+          errStr.contains('subscription') ||
+          errStr.contains('trial');
       state = state.copyWith(
         isGenerating: false,
-        errorMessage: 'Failed to generate CV: $e',
+        isSubscriptionRestricted: isPermDenied,
+        errorMessage: isPermDenied
+            ? AiCvSubscriptionGuard.restrictedMessage
+            : 'Failed to generate CV: $e',
       );
       return null;
     }
@@ -138,6 +146,15 @@ class AiCvController extends Notifier<AiCvState> {
   Future<bool> saveCurrentCv([AiCvModel? cvToSave]) async {
     final cv = cvToSave ?? state.currentCv;
     if (cv == null) return false;
+
+    final candidate = ref.read(candidateControllerProvider).value;
+    if (!AiCvSubscriptionGuard.hasPaidAccess(candidate)) {
+      state = state.copyWith(
+        isSaving: false,
+        errorMessage: 'An active Premium subscription is required to save CV to profile.',
+      );
+      return false;
+    }
 
     state = state.copyWith(isSaving: true, clearError: true);
 
@@ -186,6 +203,7 @@ class AiCvController extends Notifier<AiCvState> {
         section: section,
         sectionData: sectionData,
         targetJobRole: targetJobRole ?? cv.targetJobRole,
+        candidate: candidate,
       );
 
       if (result is Map) {
@@ -230,7 +248,17 @@ class AiCvController extends Notifier<AiCvState> {
         }
       }
     } catch (e) {
-      state = state.copyWith(errorMessage: 'Section regeneration failed: $e');
+      final errStr = e.toString().toLowerCase();
+      final isPermDenied = errStr.contains('permission-denied') ||
+          errStr.contains('unauthenticated') ||
+          errStr.contains('subscription') ||
+          errStr.contains('trial');
+      state = state.copyWith(
+        isSubscriptionRestricted: isPermDenied,
+        errorMessage: isPermDenied
+            ? AiCvSubscriptionGuard.restrictedMessage
+            : 'Section regeneration failed: $e',
+      );
     }
   }
 

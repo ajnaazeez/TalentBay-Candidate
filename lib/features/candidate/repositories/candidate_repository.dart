@@ -93,6 +93,11 @@ class CandidateRepository {
       data.remove('hasUsedTrial');
       data.remove('trialStartDate');
       data.remove('trialExpiryDate');
+      data.remove('trialAiUsageCount');
+      data.remove('activeReservationIds');
+      data.remove('lastAiUsageAt');
+      data.remove('careerGuidanceSeq');
+      data.remove('latestCommittedGuidanceSeq');
       data.remove('subscriptionPlanId');
       data.remove('appleSubscriptionId');
 

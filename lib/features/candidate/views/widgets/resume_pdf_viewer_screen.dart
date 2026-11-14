@@ -9,6 +9,7 @@ class ResumePdfViewerScreen extends StatelessWidget {
   final String fileName;
   final Future<Uint8List> Function(PdfPageFormat format) buildPdf;
   final VoidCallback? onEdit;
+  final bool allowExport;
 
   const ResumePdfViewerScreen({
     super.key,
@@ -16,6 +17,7 @@ class ResumePdfViewerScreen extends StatelessWidget {
     required this.fileName,
     required this.buildPdf,
     this.onEdit,
+    this.allowExport = true,
   });
 
   @override
@@ -43,8 +45,8 @@ class ResumePdfViewerScreen extends StatelessWidget {
       ),
       body: PdfPreview(
         build: buildPdf,
-        allowPrinting: true,
-        allowSharing: true,
+        allowPrinting: allowExport,
+        allowSharing: allowExport,
         canChangePageFormat: false,
         canChangeOrientation: false,
         canDebug: false,

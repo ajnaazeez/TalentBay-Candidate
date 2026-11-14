@@ -22,18 +22,65 @@ export function parseEntitlementDate(val: any): Date | null {
 }
 
 /**
- * Authoritative server-side entitlement evaluation for candidate accounts.
- * Distinguishes between paid subscriptions and 7-day Firebase trials.
- * Never overwrites or shortens a valid paid subscription.
+ * Safely converts various timestamp/date representations used in this codebase to epoch milliseconds.
+ * Returns 0 for null, undefined, unparseable strings, NaN, non-finite, or non-positive numbers.
+ * Never throws an exception.
  */
-export async function verifyCandidateEntitlement(
-  uid: string,
-  db: FirebaseFirestore.Firestore
-): Promise<EntitlementResult> {
-  const candidateRef = db.collection("candidates").doc(uid);
-  const candidateDoc = await candidateRef.get();
+export function toMillis(val: any): number {
+  if (val == null) return 0;
+  if (typeof val === "number") {
+    return isNaN(val) || !isFinite(val) || val <= 0 ? 0 : Math.floor(val);
+  }
+  if (val instanceof Date) {
+    const t = val.getTime();
+    return isNaN(t) || t <= 0 ? 0 : t;
+  }
+  if (typeof val.toMillis === "function") {
+    try {
+      const t = val.toMillis();
+      return typeof t === "number" && !isNaN(t) && isFinite(t) && t > 0 ? Math.floor(t) : 0;
+    } catch {
+      return 0;
+    }
+  }
+  if (typeof val.toDate === "function") {
+    try {
+      const d = val.toDate();
+      if (d instanceof Date) {
+        const t = d.getTime();
+        return isNaN(t) || t <= 0 ? 0 : t;
+      }
+    } catch {
+      return 0;
+    }
+  }
+  // Serialized Firestore Timestamp object { _seconds, _nanoseconds } or { seconds, nanoseconds }
+  if (val && typeof val === "object") {
+    const sec = typeof val._seconds === "number" ? val._seconds : (typeof val.seconds === "number" ? val.seconds : null);
+    const nano = typeof val._nanoseconds === "number" ? val._nanoseconds : (typeof val.nanoseconds === "number" ? val.nanoseconds : 0);
+    if (sec != null && !isNaN(sec) && isFinite(sec) && sec > 0) {
+      return Math.floor(sec * 1000 + (nano || 0) / 1000000);
+    }
+  }
+  if (typeof val === "string") {
+    const s = val.trim();
+    if (!s) return 0;
+    const d = new Date(s);
+    const t = d.getTime();
+    return isNaN(t) || t <= 0 ? 0 : t;
+  }
+  return 0;
+}
 
-  if (!candidateDoc.exists) {
+/**
+ * Authoritative pure entitlement evaluator for candidate accounts.
+ * Evaluates in-memory candidate document data without Firestore I/O or mutation.
+ * Preserves existing precedence, status mappings, and plan-ID logic identically.
+ */
+export function evaluateCandidateEntitlementData(
+  data: FirebaseFirestore.DocumentData | undefined | null
+): EntitlementResult {
+  if (!data) {
     return {
       hasAccess: false,
       reason: "no_entitlement",
@@ -42,7 +89,6 @@ export async function verifyCandidateEntitlement(
     };
   }
 
-  const data = candidateDoc.data() || {};
   const now = new Date();
 
   const paidExpiry = parseEntitlementDate(data.subscriptionExpiryDate);
@@ -73,20 +119,6 @@ export async function verifyCandidateEntitlement(
 
   // 3. PRECEDENCE 3: Expired Trial
   if (!isPaidPlan && trialExpiry && trialExpiry <= now) {
-    // Lazily synchronize Firestore so future reads reflect expired status
-    if (data.isPremium === true || data.subscriptionStatus === "trial") {
-      try {
-        await candidateRef.update({
-          isPremium: false,
-          subscriptionStatus: "expired",
-          lastUpdated: now.toISOString(),
-        });
-        const userRef = db.collection("users").doc(uid);
-        await userRef.update({ isPremium: false }).catch(() => {});
-      } catch (err) {
-        console.warn(`[verifyCandidateEntitlement] Failed lazy update for expired trial ${uid}:`, err);
-      }
-    }
     return {
       hasAccess: false,
       reason: "expired_trial",
@@ -97,19 +129,6 @@ export async function verifyCandidateEntitlement(
 
   // 4. PRECEDENCE 4: Expired Paid Subscription
   if (isPaidPlan && paidExpiry && paidExpiry <= now) {
-    if (data.isPremium === true) {
-      try {
-        await candidateRef.update({
-          isPremium: false,
-          subscriptionStatus: "expired",
-          lastUpdated: now.toISOString(),
-        });
-        const userRef = db.collection("users").doc(uid);
-        await userRef.update({ isPremium: false }).catch(() => {});
-      } catch (err) {
-        console.warn(`[verifyCandidateEntitlement] Failed lazy update for expired subscription ${uid}:`, err);
-      }
-    }
     return {
       hasAccess: false,
       reason: "expired_paid",
@@ -124,6 +143,66 @@ export async function verifyCandidateEntitlement(
     subscriptionStatus: data.subscriptionStatus || "none",
     expiresAt: null,
   };
+}
+
+/**
+ * Authoritative server-side entitlement evaluation for candidate accounts.
+ * Distinguishes between paid subscriptions and 7-day Firebase trials.
+ * Delegates in-memory evaluation to evaluateCandidateEntitlementData() and lazily
+ * synchronizes expired status to Firestore.
+ */
+export async function verifyCandidateEntitlement(
+  uid: string,
+  db: FirebaseFirestore.Firestore
+): Promise<EntitlementResult> {
+  const candidateRef = db.collection("candidates").doc(uid);
+  const candidateDoc = await candidateRef.get();
+
+  if (!candidateDoc.exists) {
+    return {
+      hasAccess: false,
+      reason: "no_entitlement",
+      subscriptionStatus: "none",
+      expiresAt: null,
+    };
+  }
+
+  const data = candidateDoc.data() || {};
+  const result = evaluateCandidateEntitlementData(data);
+  const now = new Date();
+
+  // Lazily synchronize Firestore so future reads reflect expired status
+  if (result.reason === "expired_trial") {
+    if (data.isPremium === true || data.subscriptionStatus === "trial") {
+      try {
+        await candidateRef.update({
+          isPremium: false,
+          subscriptionStatus: "expired",
+          lastUpdated: now.toISOString(),
+        });
+        const userRef = db.collection("users").doc(uid);
+        await userRef.update({ isPremium: false }).catch(() => {});
+      } catch (err) {
+        console.warn(`[verifyCandidateEntitlement] Failed lazy update for expired trial ${uid}:`, err);
+      }
+    }
+  } else if (result.reason === "expired_paid") {
+    if (data.isPremium === true) {
+      try {
+        await candidateRef.update({
+          isPremium: false,
+          subscriptionStatus: "expired",
+          lastUpdated: now.toISOString(),
+        });
+        const userRef = db.collection("users").doc(uid);
+        await userRef.update({ isPremium: false }).catch(() => {});
+      } catch (err) {
+        console.warn(`[verifyCandidateEntitlement] Failed lazy update for expired subscription ${uid}:`, err);
+      }
+    }
+  }
+
+  return result;
 }
 
 /**

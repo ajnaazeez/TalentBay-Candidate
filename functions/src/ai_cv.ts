@@ -41,13 +41,12 @@ export const generateAiCv = onCall(
         throw new HttpsError("permission-denied", "Candidate profile not found or unauthorized.");
       }
 
-      // 2b. Entitlement Verification (Paid Subscription required for AI CV)
-      // Free and trial users must NOT be allowed to generate AI CVs.
+      // 2b. Entitlement Verification (Paid Subscription or Active Free Trial required for AI CV)
       const entitlement = await verifyCandidateEntitlement(userId, db);
-      if (!entitlement.hasAccess || entitlement.reason !== "valid_paid") {
+      if (!entitlement.hasAccess) {
         throw new HttpsError(
           "permission-denied",
-          "An active Premium subscription is required to generate AI CVs. Free trial does not include this feature."
+          "An active subscription or free trial is required to generate AI CVs."
         );
       }
 
@@ -303,12 +302,12 @@ export const generateCvSection = onCall(
     const db = admin.firestore();
 
     try {
-      // Entitlement Verification (Paid Subscription required for regenerating sections)
+      // Entitlement Verification (Paid Subscription or Active Free Trial required for regenerating sections)
       const entitlement = await verifyCandidateEntitlement(userId, db);
-      if (!entitlement.hasAccess || entitlement.reason !== "valid_paid") {
+      if (!entitlement.hasAccess) {
         throw new HttpsError(
           "permission-denied",
-          "An active Premium subscription is required to regenerate CV sections. Free trial does not include this feature."
+          "An active subscription or free trial is required to regenerate CV sections."
         );
       }
 

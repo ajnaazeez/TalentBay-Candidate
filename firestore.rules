@@ -25,7 +25,6 @@ service cloud.firestore {
 
     /* ================= Companies ================= */
     match /companies/{companyId} {
-
       // Everyone logged in can read company profiles
       allow read: if request.auth != null;
 
@@ -55,20 +54,41 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/recruiters/$(request.auth.uid))
       );
 
-      // Clients cannot grant themselves premium or inject trial timestamps on creation
+      function isPaidCandidate() {
+        return 'isPremium' in resource.data && resource.data.isPremium == true
+          && 'subscriptionStatus' in resource.data
+          && resource.data.subscriptionStatus != 'trial'
+          && resource.data.subscriptionStatus != 'expired'
+          && resource.data.subscriptionStatus != 'none'
+          && (!('subscriptionPlanId' in resource.data) || (
+            resource.data.subscriptionPlanId != '7_days_trial' &&
+            resource.data.subscriptionPlanId != 'free_trial_7d'
+          ));
+      }
+
+      // Clients cannot grant themselves premium or inject trial timestamps on creation, nor set a saved CV
       allow create: if request.auth != null && request.auth.uid == candidateId
+        && !('latestGeneratedCv' in request.resource.data)
         && (!('isPremium' in request.resource.data) || request.resource.data.isPremium == false)
         && !('trialStartDate' in request.resource.data)
         && !('trialExpiryDate' in request.resource.data)
+        && !('trialAiUsageCount' in request.resource.data)
+        && !('activeReservationIds' in request.resource.data)
         && !('subscriptionPlanId' in request.resource.data);
 
-      // Clients cannot modify protected billing and trial fields on update
+      // Clients cannot modify protected billing and trial fields on update.
+      // Direct writes to latestGeneratedCv require verified active paid subscription.
       allow update: if request.auth != null && request.auth.uid == candidateId
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
           'isPremium',
           'hasUsedTrial',
           'trialStartDate',
           'trialExpiryDate',
+          'trialAiUsageCount',
+          'activeReservationIds',
+          'lastAiUsageAt',
+          'careerGuidanceSeq',
+          'latestCommittedGuidanceSeq',
           'subscriptionExpiryDate',
           'subscriptionStatus',
           'subscriptionPlanId',
@@ -76,7 +96,8 @@ service cloud.firestore {
           'razorpaySubscriptionId',
           'razorpayPaymentId',
           'razorpayOrderId'
-        ]);
+        ])
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['latestGeneratedCv']) || isPaidCandidate());
 
       /* ================= Candidate Generated CVs ================= */
       match /generated_cvs/{cvId} {
@@ -86,8 +107,6 @@ service cloud.firestore {
 
     /* ================= Assessment Results ================= */
     match /assessmentResults/{resultId} {
-      // Changed request.query to resource.data.
-      // Queries must filter by candidateId for this to pass.
       allow read: if request.auth != null
         && resource.data.candidateId == request.auth.uid;
 
@@ -101,15 +120,86 @@ service cloud.firestore {
     /* ================= Chats ================= */
     match /chats/{chatId} {
 
-      // Allow read/write if the user is a participant
-      allow read, write: if request.auth != null && (
-        request.auth.uid in resource.data.participantIds
-      );
+      function isChatParticipant(data) {
+        return request.auth.uid in data.participantIds ||
+          data.candidateId == request.auth.uid ||
+          data.recruiterId == request.auth.uid;
+      }
 
+      // Read & Delete: only conversation participants
+      allow read, delete: if request.auth != null && isChatParticipant(resource.data);
+
+      // Create: participantIds must contain caller, candidateId, and recruiterId
+      allow create: if request.auth != null
+        && request.resource.data.candidateId is string
+        && request.resource.data.recruiterId is string
+        && request.resource.data.participantIds is list
+        && request.resource.data.participantIds.hasAll([
+          request.resource.data.candidateId,
+          request.resource.data.recruiterId
+        ])
+        && (
+          request.auth.uid == request.resource.data.recruiterId ||
+          request.auth.uid == request.resource.data.candidateId
+        );
+
+      // Update: only participants; protected keys cannot be modified
+      allow update: if request.auth != null
+        && isChatParticipant(resource.data)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'candidateId',
+          'recruiterId',
+          'participantIds',
+          'jobId'
+        ]);
+
+      /* ================= Messages Subcollection ================= */
       match /messages/{messageId} {
-        allow read, write: if request.auth != null && (
-          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId))
-            .data.participantIds
+
+        function parentChatData() {
+          return get(/databases/$(database)/documents/chats/$(chatId)).data;
+        }
+
+        // Read: only conversation participants
+        allow read: if request.auth != null && (
+          request.auth.uid in parentChatData().participantIds ||
+          parentChatData().candidateId == request.auth.uid ||
+          parentChatData().recruiterId == request.auth.uid
+        );
+
+        // Create: senderId must strictly equal request.auth.uid (no spoofing)
+        allow create: if request.auth != null
+          && request.resource.data.senderId == request.auth.uid
+          && (
+            request.auth.uid in parentChatData().participantIds ||
+            parentChatData().candidateId == request.auth.uid ||
+            parentChatData().recruiterId == request.auth.uid
+          );
+
+        // Update:
+        // - Sender can edit content
+        // - Recipient can only mark as read (isRead)
+        allow update: if request.auth != null && (
+          (
+            resource.data.senderId == request.auth.uid
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['senderId'])
+          ) ||
+          (
+            (
+              request.auth.uid in parentChatData().participantIds ||
+              parentChatData().candidateId == request.auth.uid ||
+              parentChatData().recruiterId == request.auth.uid
+            )
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead'])
+          )
+        );
+
+        // Delete: sender or conversation participants
+        allow delete: if request.auth != null && (
+          resource.data.senderId == request.auth.uid ||
+          request.auth.uid in parentChatData().participantIds ||
+          parentChatData().candidateId == request.auth.uid ||
+          parentChatData().recruiterId == request.auth.uid
         );
       }
     }
@@ -117,6 +207,16 @@ service cloud.firestore {
     /* ================= Notifications ================= */
     match /notifications/{notificationId} {
       allow read, update, delete: if request.auth != null && resource.data.userId == request.auth.uid;
+      allow create: if request.auth != null;
+    }
+
+    match /notification_recruter/{docId} {
+      allow read, update, delete: if request.auth != null && resource.data.recruiterId == request.auth.uid;
+      allow create: if request.auth != null;
+    }
+
+    match /notification_candidate/{docId} {
+      allow read, update, delete: if request.auth != null && resource.data.candidateId == request.auth.uid;
       allow create: if request.auth != null;
     }
 

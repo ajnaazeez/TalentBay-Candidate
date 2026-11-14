@@ -66,11 +66,26 @@ class JobRepository {
       throw Exception('You have already applied to this job.');
     }
 
+    var appToSave = application;
+    if (appToSave.companyId.isEmpty && appToSave.jobId.isNotEmpty) {
+      try {
+        final jobDoc = await _firestore.collection('jobs').doc(appToSave.jobId).get();
+        if (jobDoc.exists && jobDoc.data() != null) {
+          final cId = jobDoc.data()!['companyId'] as String? ?? '';
+          if (cId.isNotEmpty) {
+            appToSave = appToSave.copyWith(companyId: cId);
+          }
+        }
+      } catch (e) {
+        debugPrint('[JobRepository] Notice: could not resolve companyId: $e');
+      }
+    }
+
     // Set doc ID same as applicationId
     await _firestore
         .collection('job_applications')
-        .doc(application.applicationId)
-        .set(application.toMap());
+        .doc(appToSave.applicationId)
+        .set(appToSave.toMap());
   }
 
   Stream<JobApplicationModel?> getApplicationStatus(

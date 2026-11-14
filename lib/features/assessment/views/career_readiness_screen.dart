@@ -1,7 +1,10 @@
+import 'dart:io';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:uuid/uuid.dart';
 
 import '../models/assessment_model.dart';
 import '../repositories/assessment_repository.dart';
@@ -9,6 +12,7 @@ import '../services/assessment_service.dart';
 import 'assessment_screen.dart';
 import '../../candidate/controllers/candidate_controller.dart';
 import '../../jobs/models/job_model.dart';
+import '../../payment/views/subscription_prompt_dialog.dart';
 import '../../../core/theme/app_colors.dart';
 
 /// Structured representation of an AI roadmap step
@@ -42,12 +46,18 @@ class _CareerReadinessScreenState
     extends ConsumerState<CareerReadinessScreen> {
   /// Client-side memory cache to provide 0ms instant display when returning to this screen
   static final Map<String, Map<String, dynamic>> _guidanceMemoryCache = {};
+  static const _uuid = Uuid();
 
   bool _isLoadingAi = false;
   String? _aiError;
+  String? _aiErrorCode;
   Map<String, dynamic>? _aiGuidance;
   JobModel? _targetJob;
   bool _isLoadingJob = false;
+
+  /// Current request ID and input signature to maintain idempotent generation/retry lifecycle
+  String? _currentRequestId;
+  String? _lastGenerationSignature;
 
   /// Set of skill names whose detailed 4-step plan is expanded
   final Set<String> _expandedSkills = {};
@@ -92,11 +102,21 @@ class _CareerReadinessScreenState
   Future<void> _fetchAiGuidance(
     Map<String, double> skillScores, {
     bool forceRefresh = false,
+    bool isRetry = false,
   }) async {
     if (_isLoadingAi) return;
 
     // Check client-side memory cache first for instant 0ms load
     final user = ref.read(candidateControllerProvider).value;
+    if (forceRefresh && (user?.hasExhaustedTrialAiQuota ?? false)) {
+      SubscriptionPromptDialog.show(
+        context,
+        customTitle: 'Trial Limit Reached',
+        customMessage:
+            'All 3 shared trial AI attempts have been used. Upgrade to Premium for unlimited assessments and career roadmaps.',
+      );
+      return;
+    }
     final uid = user?.uid ?? 'anon';
     final scoresSignature = (skillScores.keys.toList()..sort())
         .map((k) => '$k:${skillScores[k]?.round()}')
@@ -104,20 +124,36 @@ class _CareerReadinessScreenState
     final targetJobId = widget.jobId ?? _targetJob?.roleName ?? 'general';
     final cacheKey = '$uid|$targetJobId|$scoresSignature';
 
-    if (!forceRefresh && _guidanceMemoryCache.containsKey(cacheKey)) {
+    if (!forceRefresh && !isRetry && _guidanceMemoryCache.containsKey(cacheKey)) {
       final cached = _guidanceMemoryCache[cacheKey]!;
       setState(() {
         _aiGuidance = cached;
         _isLoadingAi = false;
         _aiError = null;
+        _aiErrorCode = null;
         _expandSkillsFromGuidance(cached, skillScores);
       });
       return;
     }
 
+    // Determine request ID:
+    // Generate new UUID v4 when:
+    // - Explicit force refresh
+    // - Input signature changes (target job or skill scores change)
+    // - No prior request ID exists
+    // - Not an explicit retry of the same in-flight or failed generation
+    final currentSignature = '$targetJobId|$scoresSignature';
+    if (forceRefresh || !isRetry || _currentRequestId == null || _lastGenerationSignature != currentSignature) {
+      _currentRequestId = _uuid.v4();
+      _lastGenerationSignature = currentSignature;
+    }
+
+    final requestId = _currentRequestId!;
+
     setState(() {
       _isLoadingAi = true;
       _aiError = null;
+      _aiErrorCode = null;
     });
 
     try {
@@ -128,6 +164,7 @@ class _CareerReadinessScreenState
           : null;
 
       final guidance = await AssessmentService.getCareerReadinessGuidance(
+        requestId: requestId,
         skillScores: skillScores,
         targetJobTitle: _targetJob?.roleName,
         targetJobSkills: targetSkills,
@@ -141,21 +178,104 @@ class _CareerReadinessScreenState
         setState(() {
           _aiGuidance = guidance;
           _isLoadingAi = false;
+          _aiError = null;
+          _aiErrorCode = null;
           _expandSkillsFromGuidance(guidance, skillScores);
         });
       }
     } catch (e) {
       debugPrint('Career Readiness AI error: $e');
-      if (mounted) {
+      if (!mounted) return;
+
+      String? errorCode;
+      String errorMessage = 'Failed to generate career readiness guidance.';
+
+      if (e is FirebaseFunctionsException) {
+        errorCode = e.code;
+        errorMessage = e.message ?? errorMessage;
+      } else {
+        final errStr = e.toString().toLowerCase();
+        if (errStr.contains('resource-exhausted') || errStr.contains('quota')) {
+          errorCode = 'resource-exhausted';
+          errorMessage = 'You have used all 3 trial AI attempts. Upgrade to Premium for unlimited access.';
+        } else if (errStr.contains('permission-denied') || errStr.contains('unauthorized')) {
+          errorCode = 'permission-denied';
+          errorMessage = 'An active subscription or free trial is required for AI career readiness guidance.';
+        } else if (errStr.contains('unavailable') || errStr.contains('currently being generated')) {
+          errorCode = 'unavailable';
+          errorMessage = 'Career readiness guidance is currently being generated. Please retry shortly.';
+        }
+      }
+
+      // 1. Quota Exhausted: Show upgrade prompt, NEVER show local fallback guidance
+      if (errorCode == 'resource-exhausted') {
+        setState(() {
+          _aiGuidance = null;
+          _isLoadingAi = false;
+          _aiErrorCode = errorCode;
+          _aiError = 'You have used all 3 trial AI attempts. Upgrade to Premium for unlimited access.';
+        });
+        SubscriptionPromptDialog.show(
+          context,
+          customTitle: 'Trial Limit Reached',
+          customMessage: 'You have used all 3 trial AI attempts. Upgrade to Premium for unlimited assessments and career roadmaps.',
+        );
+        return;
+      }
+
+      // 2. Permission Denied: Show subscription prompt, NEVER show local fallback guidance
+      if (errorCode == 'permission-denied') {
+        setState(() {
+          _aiGuidance = null;
+          _isLoadingAi = false;
+          _aiErrorCode = errorCode;
+          _aiError = 'An active subscription or free trial is required for AI career readiness guidance.';
+        });
+        SubscriptionPromptDialog.show(
+          context,
+          customTitle: 'Subscription Required',
+          customMessage: 'An active subscription or free trial is required to generate tailored career roadmaps.',
+        );
+        return;
+      }
+
+      // 3. Unavailable / Lock Contention: Keep request ID, show clear retry message
+      if (errorCode == 'unavailable') {
+        setState(() {
+          _aiGuidance = null;
+          _isLoadingAi = false;
+          _aiErrorCode = errorCode;
+          _aiError = 'Guidance is currently generating for your profile. Please tap "Try Again" in a moment.';
+        });
+        return;
+      }
+
+      // 4. Confirmed Offline Status Only: Gracefully fallback to local guidance
+      final isOffline = e is SocketException ||
+          (e is FirebaseFunctionsException && e.code == 'unavailable' && (e.message?.toLowerCase().contains('offline') ?? false)) ||
+          e.toString().toLowerCase().contains('failed host lookup') ||
+          e.toString().toLowerCase().contains('network is unreachable');
+
+      if (isOffline) {
         final fallback = _generateLocalGuidance(skillScores);
         _guidanceMemoryCache[cacheKey] = fallback;
         setState(() {
           _aiGuidance = fallback;
           _isLoadingAi = false;
           _aiError = null;
+          _aiErrorCode = null;
           _expandSkillsFromGuidance(fallback, skillScores);
         });
+        return;
       }
+
+      // 5. All other domain / function errors: Show error state without substituting local fallback
+      setState(() {
+        _aiGuidance = null;
+        _isLoadingAi = false;
+        _aiErrorCode = errorCode ?? 'error';
+        _aiError = errorMessage;
+      });
     }
   }
 
@@ -576,6 +696,7 @@ class _CareerReadinessScreenState
     }
 
     final repo = ref.watch(assessmentRepositoryProvider);
+    final candidate = ref.watch(candidateControllerProvider).value;
 
     if (_isLoadingJob) {
       return Scaffold(
@@ -659,6 +780,60 @@ class _CareerReadinessScreenState
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (candidate != null && candidate.isTrialActive && !candidate.hasActivePaidPremium) ...[
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 14),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: AppColors.primaryBrand.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: AppColors.primaryBrand.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.auto_awesome,
+                          size: 16,
+                          color: AppColors.primaryBrand,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            candidate.remainingTrialAiAttempts > 0
+                                ? '${candidate.remainingTrialAiAttempts} uses remaining (Trial AI Features)'
+                                : 'Trial AI feature limit reached',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: AppColors.primaryBrand,
+                            ),
+                          ),
+                        ),
+                        if (candidate.remainingTrialAiAttempts == 0)
+                          GestureDetector(
+                            onTap: () => SubscriptionPromptDialog.show(
+                              context,
+                              customTitle: 'Trial Limit Reached',
+                              customMessage:
+                                  'All 3 shared trial AI attempts have been used. Upgrade to Premium for unlimited assessments and career roadmaps.',
+                            ),
+                            child: const Text(
+                              'UPGRADE',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                decoration: TextDecoration.underline,
+                                color: AppColors.primaryBrand,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+
                 // 1. TOP PREPARATION HERO SUMMARY CARD
                 _buildHeroHeaderCard(
                   context,
@@ -1353,7 +1528,7 @@ class _CareerReadinessScreenState
             ),
           ),
 
-        // Error State (Graceful fallback)
+        // Error State
         if (_aiError != null && !_isLoadingAi)
           Container(
             width: double.infinity,
@@ -1370,12 +1545,27 @@ class _CareerReadinessScreenState
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 12, color: subTextColor),
                 ),
-                const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  onPressed: () => _fetchAiGuidance(skillScores, forceRefresh: true),
-                  icon: const Icon(Icons.refresh, size: 16),
-                  label: const Text('Try Again'),
-                ),
+                const SizedBox(height: 12),
+                if (_aiErrorCode == 'resource-exhausted' || _aiErrorCode == 'permission-denied')
+                  ElevatedButton.icon(
+                    onPressed: () => SubscriptionPromptDialog.show(
+                      context,
+                      customTitle: _aiErrorCode == 'resource-exhausted' ? 'AI Quota Reached' : 'Subscription Required',
+                      customMessage: _aiError,
+                    ),
+                    icon: const Icon(Icons.star, size: 16),
+                    label: const Text('Upgrade to Premium'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primaryBrand,
+                      foregroundColor: Colors.white,
+                    ),
+                  )
+                else
+                  OutlinedButton.icon(
+                    onPressed: () => _fetchAiGuidance(skillScores, isRetry: true),
+                    icon: const Icon(Icons.refresh, size: 16),
+                    label: const Text('Try Again'),
+                  ),
               ],
             ),
           ),

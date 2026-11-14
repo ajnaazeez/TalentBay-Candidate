@@ -70,4 +70,59 @@ describe("Backend AI CV Creation Reliability & Export Tests", () => {
     const parsed = JSON.parse(clean);
     assert.equal(parsed.fullName, "John Smith");
   });
+
+  test("Candidate entitlement allows active trial and paid subscribers, blocks free/expired for AI CV", () => {
+    const { evaluateCandidateEntitlementData } = require("../lib/entitlement.js");
+
+    const futureDate = new Date(Date.now() + 86400000 * 5);
+    const pastDate = new Date(Date.now() - 86400000 * 2);
+
+    // 1. Active paid subscriber -> hasAccess: true, valid_paid
+    const paidCandidate = {
+      subscriptionPlanId: "pro_monthly",
+      subscriptionStatus: "active",
+      subscriptionExpiryDate: futureDate,
+    };
+    const paidResult = evaluateCandidateEntitlementData(paidCandidate);
+    assert.equal(paidResult.hasAccess, true);
+    assert.equal(paidResult.reason, "valid_paid");
+
+    // 2. Active 7-day trial candidate -> hasAccess: true, active_trial (ALLOWED under Step 27)
+    const trialCandidate = {
+      subscriptionPlanId: "7_days_trial",
+      subscriptionStatus: "trial",
+      trialExpiryDate: futureDate,
+    };
+    const trialResult = evaluateCandidateEntitlementData(trialCandidate);
+    assert.equal(trialResult.hasAccess, true);
+    assert.equal(trialResult.reason, "active_trial");
+
+    // 3. Free candidate without subscription -> hasAccess: false, no_entitlement (BLOCKED)
+    const freeCandidate = {
+      subscriptionStatus: "none",
+    };
+    const freeResult = evaluateCandidateEntitlementData(freeCandidate);
+    assert.equal(freeResult.hasAccess, false);
+    assert.equal(freeResult.reason, "no_entitlement");
+
+    // 4. Expired trial candidate -> hasAccess: false, expired_trial (BLOCKED)
+    const expiredTrialCandidate = {
+      subscriptionPlanId: "7_days_trial",
+      subscriptionStatus: "expired",
+      trialExpiryDate: pastDate,
+    };
+    const expiredTrialResult = evaluateCandidateEntitlementData(expiredTrialCandidate);
+    assert.equal(expiredTrialResult.hasAccess, false);
+    assert.equal(expiredTrialResult.reason, "expired_trial");
+
+    // 5. Expired paid candidate -> hasAccess: false, expired_paid (BLOCKED)
+    const expiredPaidCandidate = {
+      subscriptionPlanId: "pro_monthly",
+      subscriptionStatus: "expired",
+      subscriptionExpiryDate: pastDate,
+    };
+    const expiredPaidResult = evaluateCandidateEntitlementData(expiredPaidCandidate);
+    assert.equal(expiredPaidResult.hasAccess, false);
+    assert.equal(expiredPaidResult.reason, "expired_paid");
+  });
 });

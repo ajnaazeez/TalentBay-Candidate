@@ -244,7 +244,58 @@ class SubscriptionPromptDialog extends ConsumerWidget {
                   _buildBenefitRow(context, 'Applying for the job'),
                   _buildBenefitRow(context, 'Chat with this recruiter'),
                   _buildBenefitRow(context, 'Score this assessment'),
-                  const SizedBox(height: 32),
+                  const SizedBox(height: 24),
+
+                  // Informational Note: Platform Subscription Fee
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 24),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? AppColors.primaryBrand.withValues(alpha: 0.08)
+                          : const Color(0xFFE6F8F5),
+                      border: Border.all(
+                        color: AppColors.primaryBrand.withValues(alpha: 0.35),
+                        width: 1,
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(
+                          Icons.info_outline,
+                          color: AppColors.primaryBrand,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Platform Subscription Fee',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 0.5,
+                                  color: theme.colorScheme.onSurface,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                "These charges are for accessing TalentBay's platform features and services. They are not job application fees. Applying for jobs is free.",
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  height: 1.35,
+                                  color: theme.colorScheme.onSurface.withValues(alpha: 0.75),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
 
                   // Plans
                   ...plansToShow.map((plan) {

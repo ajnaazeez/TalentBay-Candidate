@@ -14,7 +14,7 @@ var __exportStar = (this && this.__exportStar) || function(m, exports) {
     for (var p in m) if (p !== "default" && !Object.prototype.hasOwnProperty.call(exports, p)) __createBinding(exports, m, p);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.startCandidateFreeTrial = exports.onCandidateCreated = exports.getCareerReadinessGuidance = exports.loginWithPhoneOtp = exports.syncVerifiedPhone = exports.reconcileMyPayments = exports.confirmRazorpayPayment = exports.verifyEmailOtp = exports.sendEmailOtp = exports.verifyRazorpayPayment = exports.createRazorpayOrder = exports.deleteUserAccount = exports.getRelatedSkills = exports.generateAssessmentQuestions = exports.enhanceText = exports.bulkPostJobs = exports.generateJobDescription = exports.onMessageCreated = void 0;
+exports.onJobWritten = exports.onJobApplicationWritten = exports.startCandidateFreeTrial = exports.onCandidateCreated = exports.getCareerReadinessGuidance = exports.loginWithPhoneOtp = exports.syncVerifiedPhone = exports.reconcileMyPayments = exports.confirmRazorpayPayment = exports.verifyEmailOtp = exports.sendEmailOtp = exports.verifyRazorpayPayment = exports.createRazorpayOrder = exports.deleteUserAccount = exports.getRelatedSkills = exports.generateAssessmentQuestions = exports.enhanceText = exports.bulkPostJobs = exports.generateJobDescription = exports.onMessageCreated = void 0;
 exports.sanitizeEnhancedText = sanitizeEnhancedText;
 exports.sanitizeGeminiJson = sanitizeGeminiJson;
 exports.sanitizeAssessmentQuestions = sanitizeAssessmentQuestions;
@@ -22,13 +22,18 @@ exports.classifyGeminiError = classifyGeminiError;
 exports.calculateRequestTimeout = calculateRequestTimeout;
 exports.calculateSafeDelay = calculateSafeDelay;
 exports.getCandidateModels = getCandidateModels;
+exports.handleGenerateAssessmentQuestions = handleGenerateAssessmentQuestions;
 exports.generateStructuredFallbackGuidance = generateStructuredFallbackGuidance;
+exports.handleGetCareerReadinessGuidance = handleGetCareerReadinessGuidance;
+exports.executeAuthoritativeRecount = executeAuthoritativeRecount;
+exports.recountCompanyApplicants = recountCompanyApplicants;
 const crypto = require("crypto");
 const nodemailer = require("nodemailer");
 const firestore_1 = require("firebase-functions/v2/firestore");
 const https_1 = require("firebase-functions/v2/https");
 const admin = require("firebase-admin");
 const entitlement_1 = require("./entitlement");
+const ai_usage_1 = require("./ai_usage");
 admin.initializeApp();
 const db = admin.firestore();
 async function sendOtpEmail(toEmail, otpCode) {
@@ -687,71 +692,129 @@ function getCandidateModels(envOverride) {
         "gemini-3.6-flash",
     ].filter((m, i, self) => Boolean(m && m.trim().length > 0 && self.indexOf(m) === i));
 }
-exports.generateAssessmentQuestions = (0, https_1.onCall)({ secrets: ["GEMINI_API_KEY"], region: "us-central1", timeoutSeconds: 120, memory: "512MiB" }, async (request) => {
+/**
+ * Core handler for assessment question generation with shared AI trial quota integration.
+ * Exported to allow focused unit testing with mock Firestore and fetch.
+ */
+async function handleGenerateAssessmentQuestions(request, firestoreDb = db, fetchFn = fetch) {
     var _a, _b, _c, _d, _e;
     // 1. Authentication Check
-    if (!request.auth) {
+    if (!request.auth || !request.auth.uid) {
         throw new https_1.HttpsError("unauthenticated", "The function must be called while authenticated.");
     }
     const userId = request.auth.uid;
+    // 2. Payload and Input Validation
+    const data = request.data;
+    if (!data) {
+        throw new https_1.HttpsError("invalid-argument", "Missing request payload.");
+    }
+    const { requestId, skill, difficulty = "Medium", count = 15 } = data;
+    // Request ID validation (strict RFC 4122 UUID v4)
+    if (!requestId || typeof requestId !== "string" || !(0, ai_usage_1.isValidUuidV4)(requestId)) {
+        throw new https_1.HttpsError("invalid-argument", "A valid RFC 4122 UUIDv4 requestId is required for assessment generation.");
+    }
+    if (!skill || typeof skill !== "string" || skill.trim().length === 0) {
+        throw new https_1.HttpsError("invalid-argument", "Skill is required and must be a non-empty string.");
+    }
+    if (skill.length > 100) {
+        throw new https_1.HttpsError("invalid-argument", "Skill name is too long (maximum 100 characters).");
+    }
+    const validDifficulties = ["Easy", "Medium", "Hard"];
+    const validatedDifficulty = validDifficulties.includes(difficulty) ? difficulty : "Medium";
+    const questionCount = typeof count === "number" && count >= 1 && count <= 30 ? Math.floor(count) : 15;
+    let isReserved = false;
+    let isCommitted = false;
+    const safeRefund = async (reason) => {
+        if (!isReserved || isCommitted)
+            return;
+        isReserved = false; // Strictly prevent duplicate refund calls
+        try {
+            await (0, ai_usage_1.refundAiRequest)(firestoreDb, {
+                uid: userId,
+                requestId,
+                feature: "assessment",
+                failureReason: reason,
+            });
+        }
+        catch (refundErr) {
+            console.error(`[generateAssessmentQuestions] Error during refund for ${requestId}:`, refundErr);
+        }
+    };
     try {
-        // 2. Authorization Check (Candidate verification)
-        const candidateDoc = await db.collection("candidates").doc(userId).get();
-        if (!candidateDoc.exists) {
-            throw new https_1.HttpsError("permission-denied", "Candidate profile not found or unauthorized.");
+        // 3. Shared AI Trial Quota Reservation & Idempotency Check
+        const reservation = await (0, ai_usage_1.reserveAiRequest)(firestoreDb, {
+            uid: userId,
+            requestId,
+            feature: "assessment",
+        });
+        switch (reservation.action) {
+            case "PROCEED_TRIAL":
+            case "PROCEED_PAID":
+                isReserved = true;
+                break;
+            case "REPLAY_PAYLOAD":
+                if (reservation.payload && Array.isArray(reservation.payload.questions)) {
+                    return reservation.payload;
+                }
+                if (Array.isArray(reservation.payload)) {
+                    return { questions: reservation.payload };
+                }
+                return reservation.payload || { questions: [] };
+            case "IN_PROGRESS":
+                throw new https_1.HttpsError("unavailable", reservation.message || "Assessment generation is already in progress for this request. Please try again shortly.");
+            case "COMPLETED_PAYLOAD_EXPIRED":
+                throw new https_1.HttpsError("deadline-exceeded", reservation.message || "Previous request completed, but response payload has expired. Please submit a new request.");
+            case "REJECT_TERMINAL":
+            case "EXPIRED_CLEANED":
+                throw new https_1.HttpsError("failed-precondition", reservation.message || `Cannot reuse request ID in terminal state: ${requestId}`);
+            case "QUOTA_EXHAUSTED":
+                throw new https_1.HttpsError("permission-denied", reservation.message || "All 3 trial AI attempts have been used. An active subscription is required to generate skill assessments.");
+            case "UNAUTHORIZED":
+                throw new https_1.HttpsError("permission-denied", reservation.message || "An active subscription or free trial is required to generate skill assessments.");
+            case "NOT_FOUND":
+                throw new https_1.HttpsError("permission-denied", "Candidate profile not found or unauthorized.");
+            case "REJECT_FEATURE_MISMATCH":
+            case "REJECT_SIGNATURE_MISMATCH":
+                throw new https_1.HttpsError("invalid-argument", reservation.message || "Request ID cannot be reused across different features or inputs.");
+            default:
+                throw new https_1.HttpsError("internal", `Unexpected reservation state: ${reservation.action}`);
         }
-        // 2b. Entitlement Verification (Subscription or Active 7-Day Trial)
-        const entitlement = await (0, entitlement_1.verifyCandidateEntitlement)(userId, db);
-        if (!entitlement.hasAccess) {
-            throw new https_1.HttpsError("permission-denied", "An active subscription or free trial is required to generate skill assessments.");
-        }
-        // 3. Payload and Input Validation
-        const data = request.data;
-        if (!data) {
-            throw new https_1.HttpsError("invalid-argument", "Missing request payload.");
-        }
-        const { skill, difficulty = "Medium", count = 15 } = data;
-        if (!skill || typeof skill !== "string" || skill.trim().length === 0) {
-            throw new https_1.HttpsError("invalid-argument", "Skill is required and must be a non-empty string.");
-        }
-        if (skill.length > 100) {
-            throw new https_1.HttpsError("invalid-argument", "Skill name is too long (maximum 100 characters).");
-        }
-        const validDifficulties = ["Easy", "Medium", "Hard"];
-        const validatedDifficulty = validDifficulties.includes(difficulty) ? difficulty : "Medium";
-        const questionCount = typeof count === "number" && count >= 1 && count <= 30 ? Math.floor(count) : 15;
-        // 4. Secure API Key Retrieval
+        // 4. API Key Verification
         const apiKey = (process.env.GEMINI_API_KEY || "").trim();
         if (!apiKey) {
-            console.error("GEMINI_API_KEY secret is not configured on the backend.");
             throw new https_1.HttpsError("failed-precondition", "AI service is currently misconfigured.");
         }
-        // 5. Centrally Managed Active Models (Verified against Google API)
+        // 5. Centrally Managed Active Models
         const candidateModels = getCandidateModels(process.env.GEMINI_MODEL);
         const prompt = `Generate ${questionCount} multiple-choice questions for a "${skill.trim()}" assessment.
 Difficulty level: ${validatedDifficulty}.
 
-The output must be a valid JSON array of objects.
-Each object must have the following structure:
+Rules:
+1. Provide realistic practical questions relevant to real-world software engineering scenarios.
+2. Provide exactly 4 distinct options per question.
+3. Indicate the zero-based index of the correct answer (0, 1, 2, or 3).
+4. Provide a concise explanation (1-2 sentences) of why the correct answer is right.
+5. Return ONLY a JSON object matching this schema:
 {
-  "question": "The question text",
-  "options": ["Option A", "Option B", "Option C", "Option D"],
-  "correctAnswerIndex": 0
+  "questions": [
+    {
+      "question": "string",
+      "options": ["string", "string", "string", "string"],
+      "correctAnswerIndex": number,
+      "explanation": "string"
+    }
+  ]
 }
-
-Ensure the questions are relevant to ${skill.trim()} and match the ${validatedDifficulty} difficulty.
-"options" must have exactly 4 strings.
-"correctAnswerIndex" must be an integer from 0 to 3 indicating the correct option.
-Do not include any markdown formatting like \`\`\`json ... \`\`\`, just the raw JSON array.`;
-        const startTime = Date.now();
-        const MAX_TOTAL_BUDGET_MS = 60000; // 60 seconds cumulative budget
-        const PER_REQUEST_TIMEOUT_MS = 20000; // 20 seconds per request for reliable generation
-        const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+Do not include any markdown formatting like \`\`\`json ... \`\`\`, just the raw JSON object.`;
         let sanitizedQuestions = [];
         let lastErrorText = "";
         let hasExplicitDailyQuotaExhaustion = false;
         let hasServiceUnavailable = false;
-        // 6. Invoke Gemini REST API with bounded retry and active model fallback
+        const startTime = Date.now();
+        const MAX_TOTAL_BUDGET_MS = 55000;
+        const PER_REQUEST_TIMEOUT_MS = 20000;
+        const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        // 6. Resilient Model Cascade with Budget Control and Transient Retries
         modelLoop: for (const modelName of candidateModels) {
             const remainingBudget = MAX_TOTAL_BUDGET_MS - (Date.now() - startTime);
             if (remainingBudget < 5000) {
@@ -769,88 +832,99 @@ Do not include any markdown formatting like \`\`\`json ... \`\`\`, just the raw 
                 const controller = new AbortController();
                 const timeoutId = setTimeout(() => controller.abort(), requestTimeoutMs);
                 try {
-                    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`, {
+                    const response = await fetchFn(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`, {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         signal: controller.signal,
                         body: JSON.stringify({
-                            contents: [
-                                {
-                                    parts: [
-                                        {
-                                            text: prompt,
-                                        },
-                                    ],
-                                },
-                            ],
+                            contents: [{ parts: [{ text: prompt }] }],
                             generationConfig: {
-                                temperature: 0.5,
-                                maxOutputTokens: 4096,
+                                temperature: 0.7,
                                 responseMimeType: "application/json",
-                                responseSchema: {
-                                    type: "ARRAY",
-                                    items: {
-                                        type: "OBJECT",
-                                        properties: {
-                                            question: { type: "STRING" },
-                                            options: {
-                                                type: "ARRAY",
-                                                items: { type: "STRING" },
-                                            },
-                                            correctAnswerIndex: { type: "INTEGER" },
-                                        },
-                                        required: ["question", "options", "correctAnswerIndex"],
-                                    },
-                                },
                             },
                         }),
                     });
+                    let isBlockedResponse = false;
                     if (response.ok) {
                         const responseData = await response.json();
                         const candidate = (_a = responseData === null || responseData === void 0 ? void 0 : responseData.candidates) === null || _a === void 0 ? void 0 : _a[0];
                         const finishReason = candidate === null || candidate === void 0 ? void 0 : candidate.finishReason;
                         const blockReason = (_b = responseData === null || responseData === void 0 ? void 0 : responseData.promptFeedback) === null || _b === void 0 ? void 0 : _b.blockReason;
                         if (blockReason || (finishReason && finishReason !== "STOP" && finishReason !== "MAX_TOKENS")) {
-                            console.warn(`[generateAssessmentQuestions] Model ${modelName} returned HTTP 200 with blocked status: blockReason=${blockReason}, finishReason=${finishReason}`);
+                            console.warn(`[generateAssessmentQuestions] Model ${modelName} returned HTTP 200 with blocked/non-STOP status: blockReason=${blockReason}, finishReason=${finishReason}`);
                             lastErrorText = `HTTP 200 response blocked (blockReason: ${blockReason || "none"}, finishReason: ${finishReason || "none"})`;
+                            isBlockedResponse = true;
                             break;
                         }
-                        const text = (_e = (_d = (_c = candidate === null || candidate === void 0 ? void 0 : candidate.content) === null || _c === void 0 ? void 0 : _c.parts) === null || _d === void 0 ? void 0 : _d[0]) === null || _e === void 0 ? void 0 : _e.text;
-                        if (text && typeof text === "string" && text.trim().length > 0) {
-                            const cleanJson = sanitizeGeminiJson(text);
-                            let parsedList;
-                            try {
-                                parsedList = JSON.parse(cleanJson);
-                            }
-                            catch (jsonErr) {
-                                console.warn(`[generateAssessmentQuestions] Model ${modelName} returned invalid JSON: ${jsonErr.message}`);
-                                lastErrorText = `HTTP 200 returned invalid JSON: ${jsonErr.message}`;
-                                if (attempt < maxModelRetries) {
-                                    const remainingForDelay = MAX_TOTAL_BUDGET_MS - (Date.now() - startTime);
-                                    const safeJsonDelay = calculateSafeDelay(1000 * (attempt + 1), remainingForDelay, 5000);
-                                    if (safeJsonDelay === 0) {
-                                        console.warn(`[generateAssessmentQuestions] Insufficient budget for JSON retry delay (${remainingForDelay}ms remaining).`);
+                        else {
+                            const text = (_e = (_d = (_c = candidate === null || candidate === void 0 ? void 0 : candidate.content) === null || _c === void 0 ? void 0 : _c.parts) === null || _d === void 0 ? void 0 : _d[0]) === null || _e === void 0 ? void 0 : _e.text;
+                            if (text && typeof text === "string" && text.trim().length > 0) {
+                                let cleanJson = text.trim();
+                                cleanJson = cleanJson
+                                    .replace(/^```json\s*/i, "")
+                                    .replace(/^```\s*/, "")
+                                    .replace(/\s*```$/, "")
+                                    .trim();
+                                const firstBracket = cleanJson.indexOf("[");
+                                const firstBrace = cleanJson.indexOf("{");
+                                if (firstBracket !== -1 && (firstBrace === -1 || firstBracket < firstBrace)) {
+                                    const lastBracket = cleanJson.lastIndexOf("]");
+                                    if (lastBracket !== -1 && lastBracket > firstBracket) {
+                                        cleanJson = cleanJson.substring(firstBracket, lastBracket + 1);
+                                    }
+                                }
+                                else if (firstBrace !== -1) {
+                                    const lastBrace = cleanJson.lastIndexOf("}");
+                                    if (lastBrace !== -1 && lastBrace > firstBrace) {
+                                        cleanJson = cleanJson.substring(firstBrace, lastBrace + 1);
+                                    }
+                                }
+                                try {
+                                    const parsed = JSON.parse(cleanJson);
+                                    const rawQuestions = Array.isArray(parsed === null || parsed === void 0 ? void 0 : parsed.questions)
+                                        ? parsed.questions
+                                        : (Array.isArray(parsed) ? parsed : []);
+                                    sanitizedQuestions = rawQuestions
+                                        .map((q, idx) => {
+                                        if (!q || typeof q.question !== "string" || !Array.isArray(q.options) || q.options.length < 2) {
+                                            return null;
+                                        }
+                                        const sanitizedOptions = q.options.map((opt) => String(opt || "").trim()).filter(Boolean);
+                                        if (sanitizedOptions.length < 2)
+                                            return null;
+                                        let correctIdx = typeof q.correctAnswerIndex === "number" ? Math.floor(q.correctAnswerIndex) : 0;
+                                        if (correctIdx < 0 || correctIdx >= sanitizedOptions.length) {
+                                            correctIdx = 0;
+                                        }
+                                        return {
+                                            id: `q_${Date.now()}_${idx + 1}`,
+                                            question: q.question.trim(),
+                                            options: sanitizedOptions,
+                                            correctAnswerIndex: correctIdx,
+                                            explanation: typeof q.explanation === "string" ? q.explanation.trim() : "",
+                                            skill: skill.trim(),
+                                            difficulty: validatedDifficulty,
+                                        };
+                                    })
+                                        .filter(Boolean);
+                                    if (sanitizedQuestions.length >= Math.min(questionCount, 5)) {
+                                        console.log(`[generateAssessmentQuestions] Successfully generated ${sanitizedQuestions.length} questions using model: ${modelName}`);
                                         break modelLoop;
                                     }
-                                    await delay(safeJsonDelay);
-                                    continue;
+                                    else {
+                                        console.warn(`[generateAssessmentQuestions] Model ${modelName} returned ${sanitizedQuestions.length} valid sanitized questions.`);
+                                        lastErrorText = `HTTP 200 returned ${sanitizedQuestions.length} valid questions matching schema`;
+                                    }
                                 }
-                                break;
-                            }
-                            const candidateQuestions = sanitizeAssessmentQuestions(parsedList, skill, validatedDifficulty);
-                            if (candidateQuestions.length > 0) {
-                                sanitizedQuestions = candidateQuestions;
-                                console.log(`[generateAssessmentQuestions] Successfully generated ${sanitizedQuestions.length} questions using model: ${modelName}`);
-                                break modelLoop;
+                                catch (jsonErr) {
+                                    console.warn(`[generateAssessmentQuestions] Model ${modelName} returned invalid/truncated JSON (finishReason: ${finishReason}): ${jsonErr.message}`);
+                                    lastErrorText = `HTTP 200 returned invalid/truncated JSON (finishReason: ${finishReason || "unknown"})`;
+                                }
                             }
                             else {
-                                console.warn(`[generateAssessmentQuestions] Model ${modelName} returned 0 valid sanitized questions.`);
-                                lastErrorText = "HTTP 200 returned 0 valid questions matching schema";
+                                console.warn(`[generateAssessmentQuestions] Model ${modelName} returned HTTP 200 but text content was empty or missing.`);
+                                lastErrorText = "HTTP 200 returned empty text payload";
                             }
-                        }
-                        else {
-                            console.warn(`[generateAssessmentQuestions] Model ${modelName} returned empty text parts.`);
-                            lastErrorText = "HTTP 200 returned empty text parts";
                         }
                     }
                     else {
@@ -867,12 +941,10 @@ Do not include any markdown formatting like \`\`\`json ... \`\`\`, just the raw 
                     if (errClassification.isDailyQuotaExhausted) {
                         hasExplicitDailyQuotaExhaustion = true;
                     }
-                    // If daily quota exhausted or permanent 4xx (400, 403, 404), do not retry this model
-                    if (errClassification.isPermanentSkip) {
+                    if (errClassification.isPermanentSkip || isBlockedResponse) {
                         console.warn(`[generateAssessmentQuestions] Model ${modelName} encountered non-retryable status ${status}. Skipping model.`);
                         break;
                     }
-                    // If transient rate limit (429 RPM/TPM), apply bounded backoff retry
                     const isTransientError = errClassification.isTransientError || (response.ok && sanitizedQuestions.length === 0);
                     if (isTransientError && attempt < maxModelRetries) {
                         const backoffMs = errClassification.retryDelayMs > 0
@@ -880,10 +952,8 @@ Do not include any markdown formatting like \`\`\`json ... \`\`\`, just the raw 
                             : Math.min(Math.pow(2, attempt) * 1000 + Math.floor(Math.random() * 500), 2000);
                         const remainingForDelay = MAX_TOTAL_BUDGET_MS - (Date.now() - startTime);
                         const safeBackoffMs = calculateSafeDelay(backoffMs, remainingForDelay, 5000);
-                        if (safeBackoffMs === 0) {
-                            console.warn(`[generateAssessmentQuestions] Insufficient budget for retry delay (${remainingForDelay}ms remaining).`);
+                        if (safeBackoffMs === 0)
                             break modelLoop;
-                        }
                         console.log(`[generateAssessmentQuestions] Retrying model ${modelName} in ${safeBackoffMs}ms (attempt ${attempt + 1}/${maxModelRetries})...`);
                         await delay(safeBackoffMs);
                         continue;
@@ -900,10 +970,8 @@ Do not include any markdown formatting like \`\`\`json ... \`\`\`, just the raw 
                     if (attempt < maxModelRetries) {
                         const remainingForDelay = MAX_TOTAL_BUDGET_MS - (Date.now() - startTime);
                         const safeCatchDelay = calculateSafeDelay(1000 * (attempt + 1), remainingForDelay, 5000);
-                        if (safeCatchDelay === 0) {
-                            console.warn(`[generateAssessmentQuestions] Insufficient budget for catch delay (${remainingForDelay}ms remaining).`);
+                        if (safeCatchDelay === 0)
                             break modelLoop;
-                        }
                         await delay(safeCatchDelay);
                     }
                 }
@@ -912,29 +980,53 @@ Do not include any markdown formatting like \`\`\`json ... \`\`\`, just the raw 
                 }
             }
         }
+        // 7. If generation failed across all models, refund and throw appropriate error
         if (sanitizedQuestions.length === 0) {
+            await safeRefund(lastErrorText || "all_candidate_models_failed");
             console.error("[generateAssessmentQuestions] All candidate Gemini models failed. Last error:", lastErrorText);
             if (hasExplicitDailyQuotaExhaustion ||
                 lastErrorText.includes("RESOURCE_EXHAUSTED") ||
-                lastErrorText.includes("Quota exceeded")) {
-                throw new https_1.HttpsError("resource-exhausted", "The AI service daily usage limit has been reached. Please try again later.");
+                lastErrorText.includes("QUOTA_EXCEEDED")) {
+                throw new https_1.HttpsError("resource-exhausted", "AI assessment generation daily quota exceeded. Please try again tomorrow.");
             }
-            if (hasServiceUnavailable || lastErrorText.includes("UNAVAILABLE") || lastErrorText.includes("503")) {
-                throw new https_1.HttpsError("unavailable", "The AI service is currently experiencing high demand. Please try again in a few moments.");
+            if (hasServiceUnavailable || lastErrorText.includes("503") || lastErrorText.includes("High Demand")) {
+                throw new https_1.HttpsError("unavailable", "AI assessment generation service is temporarily under high demand. Please try again in a few moments.");
             }
             throw new https_1.HttpsError("internal", "Failed to generate assessment questions from AI service.");
         }
-        return {
+        // 8. Commit the reservation and store response payload for idempotent replay
+        const responsePayload = {
             questions: sanitizedQuestions.slice(0, questionCount),
         };
+        const commitRes = await (0, ai_usage_1.commitAiRequest)(firestoreDb, {
+            uid: userId,
+            requestId,
+            feature: "assessment",
+            responsePayload,
+        });
+        if (!commitRes.committed) {
+            console.warn(`[generateAssessmentQuestions] Commit failed for ${requestId} (${commitRes.reason}). Discarding generated result.`);
+            if (commitRes.reason === "reservation_expired") {
+                throw new https_1.HttpsError("deadline-exceeded", "Assessment generation took longer than the allotted reservation lease. Please try again.");
+            }
+            throw new https_1.HttpsError("failed-precondition", `Failed to commit assessment reservation: ${commitRes.reason || "unknown"}`);
+        }
+        isCommitted = true;
+        return responsePayload;
     }
     catch (error) {
+        if (isReserved && !isCommitted) {
+            await safeRefund((error === null || error === void 0 ? void 0 : error.message) || "unhandled_generation_error");
+        }
         if (error instanceof https_1.HttpsError) {
             throw error;
         }
         console.error("Unhandled error in generateAssessmentQuestions:", error);
         throw new https_1.HttpsError("internal", "An error occurred while generating assessment questions.");
     }
+}
+exports.generateAssessmentQuestions = (0, https_1.onCall)({ secrets: ["GEMINI_API_KEY"], region: "us-central1", timeoutSeconds: 120, memory: "512MiB" }, async (request) => {
+    return handleGenerateAssessmentQuestions(request, db, fetch);
 });
 exports.getRelatedSkills = (0, https_1.onCall)({ secrets: ["GEMINI_API_KEY"], region: "us-central1" }, async (request) => {
     var _a, _b, _c, _d, _e;
@@ -2455,80 +2547,122 @@ function generateStructuredFallbackGuidance(skillScores, targetJobTitle, targetJ
         jobMatchAdvice: advice,
     };
 }
-exports.getCareerReadinessGuidance = (0, https_1.onCall)({ secrets: ["GEMINI_API_KEY"], region: "us-central1" }, async (request) => {
+/**
+ * Core handler for Career Readiness guidance with shared AI trial quota,
+ * distributed signature locking, and monotonic cache sequence integration.
+ * Exported to allow focused unit testing with mock Firestore and fetch.
+ */
+async function handleGetCareerReadinessGuidance(request, firestoreDb = db, fetchFn = fetch) {
     var _a, _b, _c, _d, _e;
-    if (!request.auth) {
+    // 1. Authentication Check
+    if (!request.auth || !request.auth.uid) {
         throw new https_1.HttpsError("unauthenticated", "The function must be called while authenticated.");
     }
     const userId = request.auth.uid;
+    // 2. Payload and Input Validation
+    const data = request.data;
+    if (!data) {
+        throw new https_1.HttpsError("invalid-argument", "Missing request payload.");
+    }
+    const { requestId, skillScores = {}, targetJobTitle = "", targetJobSkills = [], forceRefresh = false } = data;
+    if (!requestId || typeof requestId !== "string" || !(0, ai_usage_1.isValidUuidV4)(requestId)) {
+        throw new https_1.HttpsError("invalid-argument", "A valid RFC 4122 UUIDv4 requestId is required for career readiness guidance.");
+    }
+    const normalizedScores = typeof skillScores === "object" && skillScores !== null && !Array.isArray(skillScores)
+        ? skillScores
+        : {};
+    const normalizedTitle = typeof targetJobTitle === "string" ? targetJobTitle.trim() : "";
+    const normalizedSkills = Array.isArray(targetJobSkills)
+        ? targetJobSkills.filter((s) => typeof s === "string")
+        : [];
+    const isForceRefresh = Boolean(forceRefresh);
+    // 3. Canonical Cache Signature Calculation
+    const sortedScores = Object.keys(normalizedScores)
+        .sort()
+        .reduce((acc, k) => {
+        acc[k] = Math.round(Number(normalizedScores[k]) || 0);
+        return acc;
+    }, {});
+    const cacheSignature = crypto
+        .createHash("sha256")
+        .update(JSON.stringify({
+        scores: sortedScores,
+        title: normalizedTitle,
+        skills: [...normalizedSkills].sort(),
+    }))
+        .digest("hex");
+    // 4. Shared AI Quota Reservation, Cache Readiness & Lock Acquisition
+    const reservation = await (0, ai_usage_1.acquireCareerReadinessReservationAndLock)(firestoreDb, {
+        uid: userId,
+        requestId,
+        signature: cacheSignature,
+        forceRefresh: isForceRefresh,
+    });
+    let reservationSeq = undefined;
+    let isReserved = false;
+    let isCommitted = false;
+    switch (reservation.action) {
+        case "PROCEED_TRIAL":
+        case "PROCEED_PAID":
+            isReserved = true;
+            reservationSeq = reservation.seq !== undefined ? reservation.seq : undefined;
+            break;
+        case "RETURN_CACHE":
+        case "REPLAY_PAYLOAD":
+            return reservation.payload;
+        case "WAIT_FOR_LOCK":
+            throw new https_1.HttpsError("unavailable", reservation.message || "Career readiness guidance is currently being generated for this profile. Please wait or retry shortly.");
+        case "QUOTA_EXHAUSTED":
+            throw new https_1.HttpsError("resource-exhausted", reservation.message || "All 3 trial AI attempts have been used. Upgrade to Premium.");
+        case "UNAUTHORIZED":
+            throw new https_1.HttpsError("permission-denied", reservation.message || "An active subscription or free trial is required.");
+        case "NOT_FOUND":
+            throw new https_1.HttpsError("permission-denied", reservation.message || "Candidate profile not found or unauthorized.");
+        case "IN_PROGRESS":
+            throw new https_1.HttpsError("unavailable", reservation.message || "Career readiness guidance is currently being generated for this request. Please wait or retry shortly.");
+        case "COMPLETED_PAYLOAD_EXPIRED":
+            throw new https_1.HttpsError("deadline-exceeded", reservation.message || "Previous request completed, but response payload has expired. Please submit a new request.");
+        case "REJECT_TERMINAL":
+        case "EXPIRED_CLEANED":
+            throw new https_1.HttpsError("failed-precondition", reservation.message || `Cannot reuse request ID in terminal state: ${requestId}`);
+        case "REJECT_FEATURE_MISMATCH":
+        case "REJECT_SIGNATURE_MISMATCH":
+            throw new https_1.HttpsError("invalid-argument", reservation.message || "Request ID cannot be reused across different features or signatures.");
+        default:
+            throw new https_1.HttpsError("internal", `Unexpected reservation state: ${reservation.action}`);
+    }
+    const safeRefund = async (reason) => {
+        if (!isReserved || isCommitted)
+            return;
+        isReserved = false;
+        try {
+            await (0, ai_usage_1.refundAiRequest)(firestoreDb, {
+                uid: userId,
+                requestId,
+                feature: "career_readiness",
+                signature: cacheSignature,
+                failureReason: reason,
+            });
+        }
+        catch (refundErr) {
+            console.error(`[getCareerReadinessGuidance] Error during refund for ${requestId}:`, refundErr);
+        }
+    };
     try {
-        let candidateDoc = await db.collection("candidates").doc(userId).get();
-        if (!candidateDoc.exists) {
-            candidateDoc = await db.collection("users").doc(userId).get();
-        }
-        if (!candidateDoc.exists) {
-            throw new https_1.HttpsError("permission-denied", "Candidate profile not found or unauthorized.");
-        }
-        // 2b. Entitlement Verification (Subscription or Active 7-Day Trial)
-        const entitlement = await (0, entitlement_1.verifyCandidateEntitlement)(userId, db);
-        if (!entitlement.hasAccess) {
-            throw new https_1.HttpsError("permission-denied", "An active subscription or free trial is required for career readiness guidance.");
-        }
-        const data = request.data || {};
-        const skillScores = data.skillScores || {};
-        const targetJobTitle = (data.targetJobTitle || "").trim();
-        const targetJobSkills = Array.isArray(data.targetJobSkills) ? data.targetJobSkills : [];
-        const forceRefresh = Boolean(data.forceRefresh);
-        // Safe Cache Check: if skill scores and target job are identical, return cached guidance immediately
-        const sortedScores = Object.keys(skillScores)
-            .sort()
-            .reduce((acc, k) => {
-            acc[k] = Math.round(Number(skillScores[k]) || 0);
-            return acc;
-        }, {});
-        const cacheSignature = crypto
-            .createHash("sha256")
-            .update(JSON.stringify({
-            scores: sortedScores,
-            title: targetJobTitle,
-            skills: [...targetJobSkills].sort(),
-        }))
-            .digest("hex");
-        if (!forceRefresh) {
-            try {
-                const cacheDoc = await db
-                    .collection("candidates")
-                    .doc(userId)
-                    .collection("guidance_cache")
-                    .doc("latest")
-                    .get();
-                if (cacheDoc.exists) {
-                    const cacheData = cacheDoc.data();
-                    if (cacheData && cacheData.signature === cacheSignature && cacheData.guidance) {
-                        console.log(`[getCareerReadinessGuidance] Returning cached guidance for user ${userId} (signature: ${cacheSignature.slice(0, 8)})`);
-                        return cacheData.guidance;
-                    }
-                }
-            }
-            catch (cacheErr) {
-                console.warn("[getCareerReadinessGuidance] Cache lookup error (continuing without cache):", cacheErr);
-            }
-        }
         const apiKey = (process.env.GEMINI_API_KEY || "").trim();
         if (!apiKey) {
             throw new https_1.HttpsError("failed-precondition", "AI service is currently misconfigured.");
         }
         const candidateModels = getCandidateModels(process.env.GEMINI_MODEL);
-        const skillsFormatted = Object.entries(skillScores)
+        const skillsFormatted = Object.entries(normalizedScores)
             .map(([skill, score]) => `- ${skill}: ${score}%`)
             .join("\n");
         let prompt = `Analyze the candidate's technical skill assessment scores and provide supportive, practical, step-by-step career readiness guidance.
 
 Candidate Skill Scores:
 ${skillsFormatted || "No skills assessed yet."}`;
-        if (targetJobTitle && targetJobSkills.length > 0) {
-            prompt += `\n\nTarget Job Role: "${targetJobTitle}"
-Required Job Skills: ${targetJobSkills.join(", ")}`;
+        if (normalizedTitle && normalizedSkills.length > 0) {
+            prompt += `\n\nTarget Job Role: "${normalizedTitle}"\nRequired Job Skills: ${normalizedSkills.join(", ")}`;
         }
         prompt += `\n\nIMPORTANT RULES:
 1. Use supportive, encouraging tone. DO NOT use harsh labels like "failed", "poor", "weak", or "bad".
@@ -2613,7 +2747,7 @@ Do NOT wrap output in markdown codeblocks. Return pure valid JSON.`;
                 const controller = new AbortController();
                 const timeoutId = setTimeout(() => controller.abort(), requestTimeoutMs);
                 try {
-                    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`, {
+                    const response = await fetchFn(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`, {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         signal: controller.signal,
@@ -2695,7 +2829,6 @@ Do NOT wrap output in markdown codeblocks. Return pure valid JSON.`;
                         console.warn(`[getCareerReadinessGuidance] Model ${modelName} encountered non-retryable status ${status}. Skipping model.`);
                         break;
                     }
-                    // Transient retry on same model (only for rate limit 429 RPM/TPM)
                     const isTransientError = errClassification.isTransientError || (response.ok && !responseText);
                     if (isTransientError && attempt < maxModelRetries) {
                         const backoffMs = errClassification.retryDelayMs > 0
@@ -2736,19 +2869,26 @@ Do NOT wrap output in markdown codeblocks. Return pure valid JSON.`;
         }
         if (!responseText) {
             console.warn(`[getCareerReadinessGuidance] Gemini unavailable (dailyQuotaExhausted: ${hasExplicitDailyQuotaExhaustion}, serviceUnavailable: ${hasServiceUnavailable}, lastError: ${lastErrorText.slice(0, 100)}). Generating structured preparation fallback plan.`);
-            const fallbackData = generateStructuredFallbackGuidance(skillScores, targetJobTitle, targetJobSkills);
-            db.collection("candidates")
-                .doc(userId)
-                .collection("guidance_cache")
-                .doc("latest")
-                .set({
+            const fallbackData = generateStructuredFallbackGuidance(normalizedScores, normalizedTitle, normalizedSkills);
+            const commitRes = await (0, ai_usage_1.commitAiRequest)(firestoreDb, {
+                uid: userId,
+                requestId,
+                feature: "career_readiness",
                 signature: cacheSignature,
-                guidance: fallbackData,
-                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-            })
-                .catch((cacheErr) => {
-                console.warn("[getCareerReadinessGuidance] Failed to write cache:", cacheErr);
+                responsePayload: fallbackData,
+                seq: reservationSeq,
             });
+            if (!commitRes.committed) {
+                console.warn(`[getCareerReadinessGuidance] Commit failed for fallback on ${requestId} (${commitRes.reason}).`);
+                if (commitRes.reason === "reservation_expired") {
+                    throw new https_1.HttpsError("deadline-exceeded", "Career readiness generation took longer than the allotted reservation lease. Please try again.");
+                }
+                if (commitRes.reason === "lock_superseded") {
+                    throw new https_1.HttpsError("unavailable", "Career readiness lock was superseded by a newer request. Please retry.");
+                }
+                throw new https_1.HttpsError("failed-precondition", `Failed to commit career readiness fallback: ${commitRes.reason || "unknown"}`);
+            }
+            isCommitted = true;
             return fallbackData;
         }
         let cleanJson = responseText.trim();
@@ -2770,28 +2910,40 @@ Do NOT wrap output in markdown codeblocks. Return pure valid JSON.`;
             console.error("[getCareerReadinessGuidance] JSON parse error. Raw text:", responseText, "Error:", e);
             throw new https_1.HttpsError("internal", "AI generated a malformed response format. Please try again.");
         }
-        // Asynchronously cache valid guidance result for this candidate and signature
-        db.collection("candidates")
-            .doc(userId)
-            .collection("guidance_cache")
-            .doc("latest")
-            .set({
+        const commitRes = await (0, ai_usage_1.commitAiRequest)(firestoreDb, {
+            uid: userId,
+            requestId,
+            feature: "career_readiness",
             signature: cacheSignature,
-            guidance: parsedData,
-            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        })
-            .catch((cacheErr) => {
-            console.warn("[getCareerReadinessGuidance] Failed to write cache:", cacheErr);
+            responsePayload: parsedData,
+            seq: reservationSeq,
         });
+        if (!commitRes.committed) {
+            console.warn(`[getCareerReadinessGuidance] Commit failed for ${requestId} (${commitRes.reason}). Discarding generated result.`);
+            if (commitRes.reason === "reservation_expired") {
+                throw new https_1.HttpsError("deadline-exceeded", "Career readiness generation took longer than the allotted reservation lease. Please try again.");
+            }
+            if (commitRes.reason === "lock_superseded") {
+                throw new https_1.HttpsError("unavailable", "Career readiness lock was superseded by a newer request. Please retry.");
+            }
+            throw new https_1.HttpsError("failed-precondition", `Failed to commit career readiness reservation: ${commitRes.reason || "unknown"}`);
+        }
+        isCommitted = true;
         return parsedData;
     }
     catch (error) {
+        if (isReserved && !isCommitted) {
+            await safeRefund((error === null || error === void 0 ? void 0 : error.message) || "unhandled_generation_error");
+        }
         if (error instanceof https_1.HttpsError) {
             throw error;
         }
         console.error("[getCareerReadinessGuidance] Error:", error);
         throw new https_1.HttpsError("internal", "An error occurred while generating guidance.");
     }
+}
+exports.getCareerReadinessGuidance = (0, https_1.onCall)({ secrets: ["GEMINI_API_KEY"], region: "us-central1" }, async (request) => {
+    return handleGetCareerReadinessGuidance(request, db, fetch);
 });
 /**
  * onCandidateCreated (us-central1)
@@ -2821,6 +2973,273 @@ exports.startCandidateFreeTrial = (0, https_1.onCall)({ region: "us-central1" },
     }
     const result = await (0, entitlement_1.grantInitialTrial)(request.auth.uid, db);
     return result;
+});
+/**
+ * Authoritatively collects valid applications for a company across its jobs.
+ * - Resolves valid company jobs via jobs.where("companyId", "==", cleanCompanyId).
+ * - Inspects directly tagged applications where companyId == cleanCompanyId.
+ * - Inspects legacy applications querying by jobId for each valid company job.
+ * - Deduplicates application IDs using a Set.
+ * - Strictly excludes applications where status is 'withdrawn' or 'invited'.
+ * - Excludes orphan applications where jobId does not belong to this company.
+ */
+async function executeAuthoritativeRecount(firestoreDb, companyId) {
+    const cleanCompanyId = companyId.trim();
+    // 1. Query all jobs belonging to this company
+    const jobsQuery = await firestoreDb
+        .collection("jobs")
+        .where("companyId", "==", cleanCompanyId)
+        .get();
+    const validJobIds = new Set();
+    jobsQuery.forEach((jDoc) => validJobIds.add(jDoc.id));
+    const validAppIds = new Set();
+    const legacyAppsToBackfill = [];
+    // 2. Query job_applications directly tagged with companyId
+    const taggedAppsQuery = await firestoreDb
+        .collection("job_applications")
+        .where("companyId", "==", cleanCompanyId)
+        .get();
+    taggedAppsQuery.forEach((doc) => {
+        const data = doc.data() || {};
+        const status = (data.applicationStatus || data.status || "applied").toLowerCase();
+        const jobId = data.jobId;
+        // Exclude withdrawn and unaccepted invited
+        if (status === "withdrawn" || status === "invited") {
+            return;
+        }
+        // Exclude orphan applications or applications referencing a job not belonging to this company
+        if (!jobId || !validJobIds.has(jobId)) {
+            return;
+        }
+        validAppIds.add(doc.id);
+    });
+    // 3. Query applications for each job to capture legacy applications without companyId
+    for (const jobId of validJobIds) {
+        const jobAppsQuery = await firestoreDb
+            .collection("job_applications")
+            .where("jobId", "==", jobId)
+            .get();
+        jobAppsQuery.forEach((doc) => {
+            const data = doc.data() || {};
+            const status = (data.applicationStatus || data.status || "applied").toLowerCase();
+            // Exclude withdrawn and invited
+            if (status === "withdrawn" || status === "invited") {
+                return;
+            }
+            if (!data.companyId) {
+                legacyAppsToBackfill.push(doc.ref);
+            }
+            validAppIds.add(doc.id);
+        });
+    }
+    return {
+        count: validAppIds.size,
+        validAppIds,
+        legacyAppsToBackfill,
+    };
+}
+/**
+ * Authoritatively calculates total valid applicants for a company and updates companies/{companyId}.stats.totalApplicants.
+ * Implements the Per-Company Sequence Engine:
+ * Step A - Acquire sequence ticket (stats.recountSeq atomically incremented).
+ * Step B - Authoritative recount (excluding withdrawn/invited/orphans, deduplicating via Set, queueing legacy backfill).
+ * Step C - Guarded commit transaction with self-healing re-recount strategy.
+ * Canonical field: writes exclusively to stats.totalApplicants. NEVER writes top-level totalApplicants.
+ */
+async function recountCompanyApplicants(firestoreDb, companyId) {
+    if (!companyId || typeof companyId !== "string" || !companyId.trim())
+        return 0;
+    const cleanCompanyId = companyId.trim();
+    const companyRef = firestoreDb.collection("companies").doc(cleanCompanyId);
+    // Step A: Acquire sequence ticket
+    const ticketSeq = await firestoreDb.runTransaction(async (transaction) => {
+        const compDoc = await transaction.get(companyRef);
+        if (!compDoc.exists) {
+            return null;
+        }
+        const compData = compDoc.data() || {};
+        const currentStats = compData.stats || {};
+        const currentRecountSeq = typeof currentStats.recountSeq === "number" ? currentStats.recountSeq : 0;
+        const nextSeq = currentRecountSeq + 1;
+        transaction.set(companyRef, {
+            stats: Object.assign(Object.assign({}, currentStats), { recountSeq: nextSeq }),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
+        return nextSeq;
+    });
+    if (ticketSeq === null) {
+        console.warn(`[recountCompanyApplicants] Company ${cleanCompanyId} not found.`);
+        return 0;
+    }
+    // Step B: Authoritative recount
+    let recountResult = await executeAuthoritativeRecount(firestoreDb, cleanCompanyId);
+    let currentCalculatedCount = recountResult.count;
+    let currentTicket = ticketSeq;
+    // Backfill missing companyId on legacy application documents
+    if (recountResult.legacyAppsToBackfill.length > 0) {
+        const batch = firestoreDb.batch();
+        for (const ref of recountResult.legacyAppsToBackfill) {
+            batch.set(ref, { companyId: cleanCompanyId }, { merge: true });
+        }
+        await batch.commit().catch((err) => console.warn(`[recountCompanyApplicants] Non-fatal legacy backfill error:`, err));
+    }
+    // Step C: Guarded commit with self-healing re-recount strategy
+    let finalCommittedCount = currentCalculatedCount;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const commitResult = await firestoreDb.runTransaction(async (transaction) => {
+            const compDoc = await transaction.get(companyRef);
+            if (!compDoc.exists) {
+                return { status: "not_found" };
+            }
+            const compData = compDoc.data() || {};
+            const stats = compData.stats || {};
+            const recountSeq = typeof stats.recountSeq === "number" ? stats.recountSeq : 0;
+            const committedSeq = typeof stats.committedSeq === "number" ? stats.committedSeq : 0;
+            // Case 1: Sequence matches our ticket perfectly -> commit
+            if (recountSeq === currentTicket) {
+                transaction.set(companyRef, {
+                    stats: Object.assign(Object.assign({}, stats), { totalApplicants: currentCalculatedCount, committedSeq: currentTicket, lastRecountAt: admin.firestore.FieldValue.serverTimestamp() }),
+                    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                }, { merge: true });
+                return { status: "committed", count: currentCalculatedCount };
+            }
+            // Case 2: A newer sequence has already committed -> stale worker drops write
+            if (committedSeq >= currentTicket) {
+                console.log(`[recountCompanyApplicants] Stale worker dropped for company ${cleanCompanyId}. Target ticket ${currentTicket} <= committedSeq ${committedSeq}`);
+                return {
+                    status: "stale_dropped",
+                    count: typeof stats.totalApplicants === "number" ? stats.totalApplicants : currentCalculatedCount,
+                };
+            }
+            // Case 3: Newer sequence exists (recountSeq > currentTicket) but hasn't committed yet (committedSeq < recountSeq)
+            // Worker is superseded by a pending event -> trigger self-healing re-recount
+            return { status: "needs_re_recount", latestSeq: recountSeq };
+        });
+        if (commitResult.status === "committed" || commitResult.status === "stale_dropped") {
+            finalCommittedCount = commitResult.count;
+            break;
+        }
+        else if (commitResult.status === "not_found") {
+            return 0;
+        }
+        else if (commitResult.status === "needs_re_recount") {
+            // Re-run recount queries outside transaction to capture the newest state
+            currentTicket = commitResult.latestSeq;
+            recountResult = await executeAuthoritativeRecount(firestoreDb, cleanCompanyId);
+            currentCalculatedCount = recountResult.count;
+            // Loop to try committing for currentTicket
+        }
+    }
+    console.log(`[recountCompanyApplicants] Company ${cleanCompanyId} applicant count resolved to: ${finalCommittedCount}`);
+    return finalCommittedCount;
+}
+/**
+ * onJobApplicationWritten (us-central1)
+ * Automatically and reliably maintains `stats.totalApplicants` on companies/{companyId}
+ * whenever an application is submitted, updated (e.g. status change or withdrawal), or deleted.
+ * Resolves authoritative company through jobs/{jobId}.companyId.
+ * Recounts both old and new companies when jobId or companyId changes.
+ */
+exports.onJobApplicationWritten = (0, firestore_1.onDocumentWritten)({ document: "job_applications/{applicationId}", region: "us-central1" }, async (event) => {
+    var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m, _o;
+    const beforeData = (_b = (_a = event.data) === null || _a === void 0 ? void 0 : _a.before) === null || _b === void 0 ? void 0 : _b.data();
+    const afterData = (_d = (_c = event.data) === null || _c === void 0 ? void 0 : _c.after) === null || _d === void 0 ? void 0 : _d.data();
+    const appDoc = (_e = event.data) === null || _e === void 0 ? void 0 : _e.after;
+    const companiesToRecount = new Set();
+    const beforeCompanyId = (_f = beforeData === null || beforeData === void 0 ? void 0 : beforeData.companyId) === null || _f === void 0 ? void 0 : _f.trim();
+    const afterCompanyId = (_g = afterData === null || afterData === void 0 ? void 0 : afterData.companyId) === null || _g === void 0 ? void 0 : _g.trim();
+    const beforeJobId = (_h = beforeData === null || beforeData === void 0 ? void 0 : beforeData.jobId) === null || _h === void 0 ? void 0 : _h.trim();
+    const afterJobId = (_j = afterData === null || afterData === void 0 ? void 0 : afterData.jobId) === null || _j === void 0 ? void 0 : _j.trim();
+    if (beforeCompanyId) {
+        companiesToRecount.add(beforeCompanyId);
+    }
+    if (afterCompanyId) {
+        companiesToRecount.add(afterCompanyId);
+    }
+    // Resolve authoritative companyId from jobs collection for afterJobId
+    if (afterJobId) {
+        const jobDoc = await db.collection("jobs").doc(afterJobId).get();
+        if (jobDoc.exists) {
+            const authCompanyId = (_l = (_k = jobDoc.data()) === null || _k === void 0 ? void 0 : _k.companyId) === null || _l === void 0 ? void 0 : _l.trim();
+            if (authCompanyId) {
+                companiesToRecount.add(authCompanyId);
+                // Backfill companyId on application doc if missing or mismatched
+                if ((appDoc === null || appDoc === void 0 ? void 0 : appDoc.exists) && afterCompanyId !== authCompanyId) {
+                    await appDoc.ref.set({ companyId: authCompanyId }, { merge: true }).catch((err) => {
+                        console.warn(`[onJobApplicationWritten] Backfill companyId error:`, err);
+                    });
+                }
+            }
+        }
+    }
+    // If beforeJobId was different, also resolve authoritative company for old job
+    if (beforeJobId && beforeJobId !== afterJobId) {
+        const oldJobDoc = await db.collection("jobs").doc(beforeJobId).get();
+        if (oldJobDoc.exists) {
+            const oldAuthCompanyId = (_o = (_m = oldJobDoc.data()) === null || _m === void 0 ? void 0 : _m.companyId) === null || _o === void 0 ? void 0 : _o.trim();
+            if (oldAuthCompanyId) {
+                companiesToRecount.add(oldAuthCompanyId);
+            }
+        }
+    }
+    if (companiesToRecount.size === 0) {
+        console.warn(`[onJobApplicationWritten] No company resolved for app ${event.params.applicationId}`);
+        return;
+    }
+    for (const cId of companiesToRecount) {
+        await recountCompanyApplicants(db, cId);
+    }
+});
+/**
+ * onJobWritten (us-central1)
+ * Automatically monitors jobs/{jobId} for:
+ * - Job creation (recounts new company).
+ * - Job deletion (recounts old company).
+ * - Job company reassignment (updates application companyIds and recounts both old and new companies).
+ * Ignores normal edits where companyId is unchanged.
+ */
+exports.onJobWritten = (0, firestore_1.onDocumentWritten)({ document: "jobs/{jobId}", region: "us-central1" }, async (event) => {
+    var _a, _b, _c, _d, _e, _f;
+    const beforeData = (_b = (_a = event.data) === null || _a === void 0 ? void 0 : _a.before) === null || _b === void 0 ? void 0 : _b.data();
+    const afterData = (_d = (_c = event.data) === null || _c === void 0 ? void 0 : _c.after) === null || _d === void 0 ? void 0 : _d.data();
+    const jobId = event.params.jobId;
+    const oldCompanyId = ((_e = beforeData === null || beforeData === void 0 ? void 0 : beforeData.companyId) === null || _e === void 0 ? void 0 : _e.trim()) || "";
+    const newCompanyId = ((_f = afterData === null || afterData === void 0 ? void 0 : afterData.companyId) === null || _f === void 0 ? void 0 : _f.trim()) || "";
+    // 1. Normal edits where companyId is unchanged -> do nothing
+    if (oldCompanyId === newCompanyId) {
+        return;
+    }
+    // 2. Job Reassignment: moved from oldCompanyId to newCompanyId
+    if (oldCompanyId && newCompanyId && oldCompanyId !== newCompanyId) {
+        console.log(`[onJobWritten] Job ${jobId} reassigned from ${oldCompanyId} to ${newCompanyId}`);
+        // Find applications belonging to that job and update denormalized companyId to newCompanyId
+        const appsSnap = await db.collection("job_applications").where("jobId", "==", jobId).get();
+        if (!appsSnap.empty) {
+            const batch = db.batch();
+            appsSnap.forEach((doc) => {
+                batch.set(doc.ref, { companyId: newCompanyId }, { merge: true });
+            });
+            await batch.commit().catch((err) => {
+                console.warn(`[onJobWritten] Non-fatal batch update error on reassignment for job ${jobId}:`, err);
+            });
+        }
+        // Recount both old and new companies
+        await recountCompanyApplicants(db, oldCompanyId);
+        await recountCompanyApplicants(db, newCompanyId);
+        return;
+    }
+    // 3. Job Creation: was created with newCompanyId
+    if (!oldCompanyId && newCompanyId) {
+        console.log(`[onJobWritten] Job ${jobId} created for company ${newCompanyId}`);
+        await recountCompanyApplicants(db, newCompanyId);
+        return;
+    }
+    // 4. Job Deletion: was deleted from oldCompanyId
+    if (oldCompanyId && !newCompanyId) {
+        console.log(`[onJobWritten] Job ${jobId} deleted from company ${oldCompanyId}`);
+        await recountCompanyApplicants(db, oldCompanyId);
+        return;
+    }
 });
 __exportStar(require("./ai_cv"), exports);
 //# sourceMappingURL=index.js.map

@@ -572,6 +572,20 @@ class CompanyStats {
       profileViews: parseInt(map['profileViews']),
     );
   }
+
+  CompanyStats copyWith({
+    int? totalJobs,
+    int? activeJobs,
+    int? totalApplicants,
+    int? profileViews,
+  }) {
+    return CompanyStats(
+      totalJobs: totalJobs ?? this.totalJobs,
+      activeJobs: activeJobs ?? this.activeJobs,
+      totalApplicants: totalApplicants ?? this.totalApplicants,
+      profileViews: profileViews ?? this.profileViews,
+    );
+  }
 }
 
 class CompanySettings {

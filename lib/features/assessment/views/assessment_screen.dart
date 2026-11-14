@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:uuid/uuid.dart';
 import '../models/assessment_model.dart';
 import '../services/assessment_service.dart';
 import '../repositories/assessment_repository.dart';
 import '../../candidate/controllers/candidate_controller.dart';
 import '../../../../core/utils/firebase_error_handler.dart';
+import '../../../../core/theme/app_colors.dart';
 import 'package:talentbay_candidate/features/payment/views/subscription_prompt_dialog.dart';
 
 class AssessmentScreen extends ConsumerStatefulWidget {
@@ -24,6 +26,10 @@ class AssessmentScreen extends ConsumerStatefulWidget {
 }
 
 class _AssessmentScreenState extends ConsumerState<AssessmentScreen> {
+  static const _uuid = Uuid();
+  String? _currentRequestId;
+  String? _errorCode;
+
   List<AssessmentQuestion> _questions = [];
   final List<int?> _userAnswers = [];
   int _currentQuestionIndex = 0;
@@ -41,15 +47,31 @@ class _AssessmentScreenState extends ConsumerState<AssessmentScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final candidate = ref.read(candidateControllerProvider).value;
-      if (candidate != null && !candidate.isPremium) {
-        SubscriptionPromptDialog.show(context, barrierDismissible: false).then(
-          (_) {
-            if (mounted) Navigator.of(context).pop();
-          },
-        ); // Pop assessment screen after dialog
-      } else {
-        _loadQuestions();
+      if (candidate != null && !candidate.hasActivePaidPremium) {
+        if (!candidate.isTrialActive) {
+          SubscriptionPromptDialog.show(context, barrierDismissible: false).then(
+            (_) {
+              if (mounted) Navigator.of(context).pop();
+            },
+          );
+          return;
+        }
+        if (candidate.hasExhaustedTrialAiQuota) {
+          SubscriptionPromptDialog.show(
+            context,
+            barrierDismissible: false,
+            customTitle: 'Trial Limit Reached',
+            customMessage:
+                'All 3 shared trial AI attempts have been used. Upgrade to Premium for unlimited skill assessments and career roadmaps.',
+          ).then(
+            (_) {
+              if (mounted) Navigator.of(context).pop();
+            },
+          );
+          return;
+        }
       }
+      _loadQuestions();
     });
   }
 
@@ -73,18 +95,27 @@ class _AssessmentScreenState extends ConsumerState<AssessmentScreen> {
     });
   }
 
-  Future<void> _loadQuestions() async {
+  Future<void> _loadQuestions({bool isRetry = false}) async {
     if (_isGenerating) return;
+
+    // Generate fresh requestId for new generation, preserve for retry
+    if (!isRetry || _currentRequestId == null) {
+      _currentRequestId = _uuid.v4();
+    }
+    final requestId = _currentRequestId!;
+
     setState(() {
       _isLoading = true;
       _isGenerating = true;
       _errorMessage = null;
+      _errorCode = null;
     });
 
     try {
-      // Generate questions for the skill
+      // Generate questions for the skill with unique/reusable requestId
       final questions = await AssessmentService.generateQuestionsWithAI(
         widget.skill,
+        requestId: requestId,
         count: 15,
         difficulty: widget.difficulty,
       );
@@ -99,24 +130,56 @@ class _AssessmentScreenState extends ConsumerState<AssessmentScreen> {
           _isLoading = false;
           _isGenerating = false;
           _errorMessage = null;
+          _errorCode = null;
         });
         _startTimer();
       }
     } catch (e) {
       if (mounted) {
-        final errorMsg = FirebaseErrorHandler.getMessage(e);
+        String? errorCode;
+        String errorMsg = FirebaseErrorHandler.getMessage(e);
+
+        if (e is FirebaseFunctionsException) {
+          errorCode = e.code;
+          errorMsg = e.message ?? errorMsg;
+        } else {
+          final errStr = e.toString().toLowerCase();
+          if (errStr.contains('resource-exhausted') || errStr.contains('quota')) {
+            errorCode = 'resource-exhausted';
+          } else if (errStr.contains('permission-denied') || errStr.contains('unauthorized') || errStr.contains('trial ai attempts')) {
+            errorCode = 'permission-denied';
+          } else if (errStr.contains('unavailable') || errStr.contains('in progress')) {
+            errorCode = 'unavailable';
+          }
+        }
+
+        final isQuotaOrPermission = errorCode == 'permission-denied' ||
+            errorCode == 'resource-exhausted' ||
+            errorMsg.toLowerCase().contains('trial ai attempts') ||
+            errorMsg.toLowerCase().contains('quota');
+
         setState(() {
           _isLoading = false;
           _isGenerating = false;
-          _errorMessage = errorMsg;
+          _errorCode = errorCode;
+          _errorMessage = isQuotaOrPermission
+              ? 'All 3 shared trial AI attempts have been used. Upgrade to Premium for unlimited skill assessments.'
+              : errorMsg;
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Failed to load assessment: $errorMsg',
+
+        if (isQuotaOrPermission) {
+          SubscriptionPromptDialog.show(
+            context,
+            customTitle: 'Trial Limit Reached',
+            customMessage: 'All 3 shared trial AI attempts have been used. Upgrade to Premium for unlimited skill assessments and career roadmaps.',
+          );
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Failed to load assessment: $errorMsg'),
             ),
-          ),
-        );
+          );
+        }
       }
     }
   }
@@ -241,6 +304,7 @@ class _AssessmentScreenState extends ConsumerState<AssessmentScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final candidate = ref.watch(candidateControllerProvider).value;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final backgroundColor = isDark ? Colors.black : Colors.white;
     final textColor = isDark ? Colors.white : Colors.black;
@@ -283,6 +347,36 @@ class _AssessmentScreenState extends ConsumerState<AssessmentScreen> {
                 textAlign: TextAlign.center,
                 style: TextStyle(color: Colors.grey[600], fontSize: 12),
               ),
+              if (candidate != null && candidate.isTrialActive && !candidate.hasActivePaidPremium) ...[
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: AppColors.primaryBrand.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: AppColors.primaryBrand.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.auto_awesome, size: 14, color: AppColors.primaryBrand),
+                      const SizedBox(width: 6),
+                      Text(
+                        candidate.remainingTrialAiAttempts > 0
+                            ? '${candidate.remainingTrialAiAttempts} uses remaining'
+                            : 'Trial AI feature limit reached',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: AppColors.primaryBrand,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -338,38 +432,72 @@ class _AssessmentScreenState extends ConsumerState<AssessmentScreen> {
                   style: TextStyle(color: Colors.grey[600], fontSize: 13),
                 ),
                 const SizedBox(height: 24),
-                ElevatedButton(
-                  onPressed: _isGenerating ? null : _loadQuestions,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.black,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 32,
-                      vertical: 16,
+                if (_errorCode == 'permission-denied' ||
+                    _errorCode == 'resource-exhausted' ||
+                    (_errorMessage?.toLowerCase().contains('trial ai attempts') ?? false) ||
+                    (_errorMessage?.toLowerCase().contains('quota') ?? false))
+                  ElevatedButton(
+                    onPressed: () {
+                      SubscriptionPromptDialog.show(
+                        context,
+                        customTitle: 'Trial Limit Reached',
+                        customMessage: _errorMessage,
+                      );
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.black,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 32,
+                        vertical: 16,
+                      ),
+                      elevation: 0,
+                      shape: const RoundedRectangleBorder(
+                        borderRadius: BorderRadius.zero,
+                      ),
                     ),
-                    elevation: 0,
-                    shape: const RoundedRectangleBorder(
-                      borderRadius: BorderRadius.zero,
+                    child: const Text(
+                      'UPGRADE TO PREMIUM',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 1.2,
+                      ),
                     ),
+                  )
+                else
+                  ElevatedButton(
+                    onPressed: _isGenerating ? null : () => _loadQuestions(isRetry: true),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.black,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 32,
+                        vertical: 16,
+                      ),
+                      elevation: 0,
+                      shape: const RoundedRectangleBorder(
+                        borderRadius: BorderRadius.zero,
+                      ),
+                    ),
+                    child: _isGenerating
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Text(
+                            'RETRY GENERATION',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 1.2,
+                            ),
+                          ),
                   ),
-                  child: _isGenerating
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : const Text(
-                          'RETRY GENERATION',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 1.2,
-                          ),
-                        ),
-                ),
                 const SizedBox(height: 12),
                 TextButton(
                   onPressed: () => Navigator.of(context).pop(),

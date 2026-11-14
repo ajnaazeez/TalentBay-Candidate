@@ -11,6 +11,7 @@ class AssessmentService {
   /// Returns a list of [AssessmentQuestion]
   static Future<List<AssessmentQuestion>> generateQuestionsWithAI(
     String skill, {
+    required String requestId,
     int count = 15,
     String difficulty = 'Medium',
   }) async {
@@ -20,6 +21,7 @@ class AssessmentService {
         options: HttpsCallableOptions(timeout: const Duration(seconds: 45)),
       );
       final response = await callable.call({
+        'requestId': requestId,
         'skill': skill,
         'difficulty': difficulty,
         'count': count,
@@ -110,6 +112,7 @@ class AssessmentService {
 
   /// Generate career readiness & skill improvement guidance via Cloud Functions
   static Future<Map<String, dynamic>> getCareerReadinessGuidance({
+    required String requestId,
     required Map<String, double> skillScores,
     String? targetJobTitle,
     List<String>? targetJobSkills,
@@ -121,6 +124,7 @@ class AssessmentService {
         options: HttpsCallableOptions(timeout: const Duration(seconds: 45)),
       );
       final response = await callable.call({
+        'requestId': requestId,
         'skillScores': skillScores,
         if (targetJobTitle != null && targetJobTitle.isNotEmpty)
           'targetJobTitle': targetJobTitle,

@@ -12,7 +12,7 @@ class AtsCvPdfGenerator {
   /// Generates ATS-Compliant PDF document bytes.
   /// Follows strict ATS guidelines: single-column layout, standard fonts, clear headings,
   /// standard bullet points, and no graphical elements that obstruct text parsers.
-  static Future<Uint8List> generatePdfBytes(AiCvModel cv) async {
+  static Future<Uint8List> generatePdfBytes(AiCvModel cv, {bool isWatermarked = false}) async {
     final pdf = pw.Document();
 
     final fontRegular = pw.Font.helvetica();
@@ -21,8 +21,28 @@ class AtsCvPdfGenerator {
 
     pdf.addPage(
       pw.MultiPage(
-        pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.symmetric(horizontal: 36, vertical: 36),
+        pageTheme: pw.PageTheme(
+          pageFormat: PdfPageFormat.a4,
+          margin: const pw.EdgeInsets.symmetric(horizontal: 36, vertical: 36),
+          buildBackground: isWatermarked
+              ? (context) => pw.FullPage(
+                    ignoreMargins: true,
+                    child: pw.Center(
+                      child: pw.Transform.rotateBox(
+                        angle: 0.785398, // 45 degrees
+                        child: pw.Text(
+                          'TALENTBAY PREVIEW',
+                          style: pw.TextStyle(
+                            font: fontBold,
+                            fontSize: 44,
+                            color: const PdfColor(0.7, 0.7, 0.7, 0.25),
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+              : null,
+        ),
         footer: (context) => _buildFooter(context, fontRegular),
         build: (context) => [
           // 1. Header (Name, Target Role, Contact Details)
@@ -461,8 +481,8 @@ class AtsCvPdfGenerator {
   }
 
   /// Downloads and opens the generated PDF on the device.
-  static Future<String> downloadAndOpenPdf(AiCvModel cv, BuildContext context) async {
-    final bytes = await generatePdfBytes(cv);
+  static Future<String> downloadAndOpenPdf(AiCvModel cv, BuildContext context, {bool isWatermarked = false}) async {
+    final bytes = await generatePdfBytes(cv, isWatermarked: isWatermarked);
     final directory = await getApplicationDocumentsDirectory();
 
     final safeName = cv.fullName.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_').toLowerCase();
@@ -481,8 +501,8 @@ class AtsCvPdfGenerator {
   }
 
   /// Shares the PDF via native share sheet.
-  static Future<void> sharePdf(AiCvModel cv) async {
-    final bytes = await generatePdfBytes(cv);
+  static Future<void> sharePdf(AiCvModel cv, {bool isWatermarked = false}) async {
+    final bytes = await generatePdfBytes(cv, isWatermarked: isWatermarked);
     final safeName = cv.fullName.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_').toLowerCase();
     await Printing.sharePdf(
       bytes: bytes,

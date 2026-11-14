@@ -1,10 +1,9 @@
-import 'dart:io';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:talentbay_candidate/core/router/router.dart';
 import 'package:talentbay_candidate/features/auth/models/candidate_model.dart';
-import 'package:talentbay_candidate/features/candidate/controllers/ai_cv_controller.dart';
 import 'package:talentbay_candidate/features/candidate/models/ai_cv_model.dart';
 import 'package:talentbay_candidate/features/candidate/models/profile_sections.dart';
 import 'package:talentbay_candidate/features/candidate/services/ai_cv_service.dart';
@@ -134,15 +133,18 @@ void main() {
       expect(AiCvSubscriptionGuard.hasAccess(testCandidate), isFalse);
       expect(testCandidate.hasActivePaidPremium, isFalse);
 
-      // Trial user (active 7-day trial is explicitly excluded from AI CV access)
+      // Trial user (active 7-day trial has generation access with watermarked preview under Step 27)
       final trialCandidate = testCandidate.copyWith(
         isPremium: true,
         subscriptionStatus: 'trial',
         hasUsedTrial: true,
+        trialStartDate: DateTime.now(),
         trialExpiryDate: DateTime.now().add(const Duration(days: 6)),
       );
+      expect(trialCandidate.isTrialActive, isTrue);
       expect(trialCandidate.hasActivePaidPremium, isFalse);
-      expect(AiCvSubscriptionGuard.hasAccess(trialCandidate), isFalse);
+      expect(AiCvSubscriptionGuard.hasAccess(trialCandidate), isTrue);
+      expect(AiCvSubscriptionGuard.hasPaidAccess(trialCandidate), isFalse);
 
       // Expired user
       final expiredCandidate = testCandidate.copyWith(
@@ -163,6 +165,13 @@ void main() {
 
       // Null candidate
       expect(AiCvSubscriptionGuard.hasAccess(null), isFalse);
+
+      // Verify generateAiCv throws permission-denied for free candidate without local generation
+      final service = AiCvService();
+      expect(
+        () async => await service.generateAiCv(candidate: testCandidate),
+        throwsA(isA<FirebaseFunctionsException>().having((e) => e.code, 'code', 'permission-denied')),
+      );
     });
   });
 
@@ -210,9 +219,14 @@ void main() {
 
   group('E2E Verification Item 4 & 5: AI Generation & Zero Hallucination Integrity', () {
     test('Generates complete ATS-friendly CV adhering strictly to candidate profile', () async {
+      final entitledCandidate = testCandidate.copyWith(
+        isPremium: true,
+        subscriptionStatus: 'active',
+        subscriptionExpiryDate: DateTime.now().add(const Duration(days: 30)),
+      );
       final service = AiCvService();
       final cv = await service.generateAiCv(
-        candidate: testCandidate,
+        candidate: entitledCandidate,
         targetJobRole: 'Staff Mobile Engineer',
         targetIndustry: 'FinTech',
       );

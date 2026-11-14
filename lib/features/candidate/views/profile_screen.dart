@@ -1513,6 +1513,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final primaryColor = isDark ? AppColors.primaryDark : AppColors.primaryLight;
     final hasPremium = candidate.hasActivePaidPremium;
+    final canCreateCv = candidate.hasActivePaidPremium || candidate.isTrialActive;
     final aiCvState = ref.watch(aiCvControllerProvider);
     final savedCv = aiCvState.latestSavedCv ??
         (candidate.latestGeneratedCv != null
@@ -1678,19 +1679,32 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                             ),
                           ),
                           onPressed: () {
+                            if (!candidate.hasActivePaidPremium && !candidate.isTrialActive) {
+                              SubscriptionPromptDialog.show(
+                                context,
+                                customTitle: 'AI CV CREATION (PREMIUM)',
+                                customMessage:
+                                    'AI CV Creation is an exclusive Premium feature. Upgrade to Premium to generate ATS-optimized resumes.',
+                              );
+                              return;
+                            }
                             Navigator.of(context).push(
                               MaterialPageRoute(
                                 builder: (context) => ResumePdfViewerScreen(
                                   title: 'AI Generated CV',
                                   fileName: 'ATS_Resume_${savedCv.fullName.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_')}.pdf',
-                                  buildPdf: (format) => AtsCvPdfGenerator.generatePdfBytes(savedCv),
+                                  buildPdf: (format) => AtsCvPdfGenerator.generatePdfBytes(
+                                    savedCv,
+                                    isWatermarked: !candidate.hasActivePaidPremium,
+                                  ),
+                                  allowExport: candidate.hasActivePaidPremium,
                                   onEdit: () {
-                                    if (!candidate.hasActivePaidPremium) {
+                                    if (!candidate.hasActivePaidPremium && !candidate.isTrialActive) {
                                       SubscriptionPromptDialog.show(
                                         context,
-                                        customTitle: 'PREMIUM REQUIRED',
+                                        customTitle: 'AI CV CREATION (PREMIUM)',
                                         customMessage:
-                                            'Editing and regenerating AI CVs requires an active Premium subscription. Upgrade to edit your saved CV.',
+                                            'AI CV Creation is an exclusive Premium feature. Upgrade to Premium to generate ATS-optimized resumes.',
                                       );
                                       return;
                                     }
@@ -1718,6 +1732,15 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                             ),
                           ),
                           onPressed: () async {
+                            if (!candidate.hasActivePaidPremium) {
+                              SubscriptionPromptDialog.show(
+                                context,
+                                customTitle: 'AI CV CREATION (PREMIUM)',
+                                customMessage:
+                                    'Remove the watermark and unlock your AI-generated CV. Upgrade to Premium to download and save your CV without the TalentBay Preview watermark.',
+                              );
+                              return;
+                            }
                             try {
                               await AtsCvPdfGenerator.downloadAndOpenPdf(savedCv, context);
                               if (mounted) {
@@ -1768,12 +1791,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                             ),
                           ),
                           onPressed: () {
-                            if (!candidate.hasActivePaidPremium) {
+                            if (!candidate.hasActivePaidPremium && !candidate.isTrialActive) {
                               SubscriptionPromptDialog.show(
                                 context,
-                                customTitle: 'PREMIUM REQUIRED',
+                                customTitle: 'AI CV CREATION (PREMIUM)',
                                 customMessage:
-                                    'Editing and regenerating AI CVs requires an active Premium subscription. Upgrade to edit your saved CV.',
+                                    'AI CV Creation is an exclusive Premium feature. Upgrade to Premium to generate ATS-optimized resumes.',
                               );
                               return;
                             }
@@ -1787,7 +1810,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                 ],
               ),
             )
-          : (hasPremium
+          : (canCreateCv
               ? Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(

@@ -1,0 +1,382 @@
+import * as admin from "firebase-admin";
+import { evaluateCandidateEntitlementData, toMillis } from "./entitlement";
+
+export const MAX_TRIAL_AI_ATTEMPTS = 3;
+
+export interface CandidateHistoricalAudit {
+  candidateId: string;
+  isPaid: boolean;
+  isTrialActive: boolean;
+  subscriptionStatus: string;
+  subscriptionPlanId: string | null;
+  trialStartDate: string | null;
+  trialExpiryDate: string | null;
+  existingTrialAiUsageCount: number | null;
+  assessmentCount: number;
+  careerReadinessCount: number;
+  combinedHistoricalCount: number;
+  proposedUsageCount: number;
+  remainingAttempts: number;
+  isExhausted: boolean;
+  accessDecision: "ALLOW_PAID_BYPASS" | "ALLOW_TRIAL" | "BLOCK_QUOTA_EXHAUSTED" | "UNAUTHORIZED";
+  evidence: string[];
+  isComplete: boolean;
+}
+
+export interface MigrationSummary {
+  dryRun: boolean;
+  totalExamined: number;
+  activeTrialUsers: number;
+  paidUsers: number;
+  freeOrExpiredUsers: number;
+  usersWithExistingCounter: number;
+  usersMissingCounter: number;
+  usersWithHistoricalUsage: number;
+  usersCounterWillIncrease: number;
+  usersWillBeBlocked: number;
+  usersRetainingAttempts: number;
+  usersWithIncompleteData: number;
+  details: CandidateHistoricalAudit[];
+}
+
+/**
+ * Audits a single candidate's historical successful AI usage across:
+ * - assessmentResults collection
+ * - candidates/{uid}/guidance_cache collection
+ * - candidates/{uid}/ai_requests collection
+ *
+ * Excludes failed, refunded, expired, and zero-cost cache-hit requests.
+ * Deduplicates assessments and guidance between legacy storage and ai_requests.
+ * Never resets trial dates, subscription status, or decreases an existing higher count.
+ */
+export async function auditCandidateHistoricalAiUsage(
+  db: FirebaseFirestore.Firestore,
+  candidateId: string,
+  preloadedCandidateData?: any
+): Promise<CandidateHistoricalAudit> {
+  const candidateRef = db.collection("candidates").doc(candidateId);
+  const evidence: string[] = [];
+
+  let candidateData = preloadedCandidateData;
+  if (!candidateData) {
+    const candidateDoc = await candidateRef.get();
+    if (!candidateDoc.exists) {
+      return {
+        candidateId,
+        isPaid: false,
+        isTrialActive: false,
+        subscriptionStatus: "none",
+        subscriptionPlanId: null,
+        trialStartDate: null,
+        trialExpiryDate: null,
+        existingTrialAiUsageCount: null,
+        assessmentCount: 0,
+        careerReadinessCount: 0,
+        combinedHistoricalCount: 0,
+        proposedUsageCount: 0,
+        remainingAttempts: 0,
+        isExhausted: true,
+        accessDecision: "UNAUTHORIZED",
+        evidence: ["Candidate profile does not exist"],
+        isComplete: false,
+      };
+    }
+    candidateData = candidateDoc.data() || {};
+  }
+
+  // 1. Entitlement Evaluation
+  const entitlement = evaluateCandidateEntitlementData(candidateData);
+  const isPaid = entitlement.reason === "valid_paid";
+  const isTrialActive = entitlement.reason === "active_trial";
+
+  const rawExistingCount = candidateData.trialAiUsageCount;
+  const existingCount = typeof rawExistingCount === "number" ? rawExistingCount : null;
+
+  // 2. Query assessmentResults collection
+  const assessmentResultsQuery = await db
+    .collection("assessmentResults")
+    .where("candidateId", "==", candidateId)
+    .get();
+
+  const assessmentDocList: any[] = [];
+  assessmentResultsQuery.forEach((doc: any) => {
+    const data = doc.data() || {};
+    assessmentDocList.push({
+      id: doc.id,
+      skill: data.skill || "unknown",
+      difficulty: data.difficulty || "Medium",
+      completedAt: data.completedAt,
+    });
+  });
+
+  // 3. Query candidates/{uid}/ai_requests subcollection
+  const aiRequestsQuery = await candidateRef.collection("ai_requests").get();
+  const completedAiAssessments: any[] = [];
+  const completedAiCareerReadiness: any[] = [];
+
+  aiRequestsQuery.forEach((doc: any) => {
+    const data = doc.data() || {};
+    const status = data.status;
+    const feature = data.feature;
+    const isCacheHit = data.isCacheHit === true;
+
+    // Only count completed generations (exclude reserved, refunded, expired)
+    if (status === "completed") {
+      if (feature === "assessment") {
+        completedAiAssessments.push({
+          requestId: doc.id,
+          createdAt: data.createdAt,
+          completedAt: data.completedAt,
+        });
+      } else if (feature === "career_readiness" && !isCacheHit) {
+        // Cache hits consumed 0 attempts and did not generate a new AI response
+        completedAiCareerReadiness.push({
+          requestId: doc.id,
+          signature: data.signature,
+          createdAt: data.createdAt,
+          completedAt: data.completedAt,
+        });
+      }
+    }
+  });
+
+  // Deduplicate assessments between assessmentResults and ai_requests:
+  // Each assessment in assessmentResults completed AFTER an ai_request is considered generated by that ai_request.
+  // Pre-ai_request assessments are distinct historical completions.
+  const assessmentCount = Math.max(assessmentDocList.length, completedAiAssessments.length);
+  if (assessmentDocList.length > 0) {
+    evidence.push(
+      `Found ${assessmentDocList.length} completed assessment result(s) in assessmentResults: [${assessmentDocList
+        .map((a) => `${a.skill}(${a.difficulty})`)
+        .join(", ")}]`
+    );
+  }
+  if (completedAiAssessments.length > 0) {
+    evidence.push(`Found ${completedAiAssessments.length} completed assessment request(s) in ai_requests`);
+  }
+
+  // 4. Query candidates/{uid}/guidance_cache subcollection
+  const guidanceCacheQuery = await candidateRef.collection("guidance_cache").get();
+  let hasLatestGuidance = false;
+  const distinctSignatures = new Set<string>();
+
+  guidanceCacheQuery.forEach((doc: any) => {
+    const docId = doc.id;
+    const data = doc.data() || {};
+    if (docId === "latest") {
+      if (data.guidance != null || data.signature) {
+        hasLatestGuidance = true;
+      }
+    } else {
+      if (data.status === "ready" || data.guidance != null) {
+        distinctSignatures.add(docId);
+      }
+    }
+  });
+
+  const legacyCareerCount = distinctSignatures.size > 0 ? distinctSignatures.size : hasLatestGuidance ? 1 : 0;
+  const careerReadinessCount = Math.max(legacyCareerCount, completedAiCareerReadiness.length);
+
+  if (hasLatestGuidance) {
+    evidence.push(`Found career readiness guidance in guidance_cache/latest`);
+  }
+  if (distinctSignatures.size > 0) {
+    evidence.push(`Found ${distinctSignatures.size} distinct signature(s) in guidance_cache`);
+  }
+  if (completedAiCareerReadiness.length > 0) {
+    evidence.push(`Found ${completedAiCareerReadiness.length} completed non-cache career readiness request(s) in ai_requests`);
+  }
+
+  // 5. Combined Usage Calculation
+  const combinedHistoricalCount = assessmentCount + careerReadinessCount;
+
+  // Invariant: Do not overwrite an existing higher verified usage count with a lower value
+  const proposedUsageCount = Math.max(existingCount ?? 0, combinedHistoricalCount);
+
+  // Invariant: Paid users bypass the trial limit completely
+  let accessDecision: "ALLOW_PAID_BYPASS" | "ALLOW_TRIAL" | "BLOCK_QUOTA_EXHAUSTED" | "UNAUTHORIZED";
+  let remainingAttempts = 0;
+  let isExhausted = false;
+
+  if (isPaid) {
+    accessDecision = "ALLOW_PAID_BYPASS";
+    remainingAttempts = 999;
+    isExhausted = false;
+  } else if (isTrialActive) {
+    if (proposedUsageCount >= MAX_TRIAL_AI_ATTEMPTS) {
+      accessDecision = "BLOCK_QUOTA_EXHAUSTED";
+      remainingAttempts = 0;
+      isExhausted = true;
+    } else {
+      accessDecision = "ALLOW_TRIAL";
+      remainingAttempts = Math.max(0, MAX_TRIAL_AI_ATTEMPTS - proposedUsageCount);
+      isExhausted = false;
+    }
+  } else {
+    accessDecision = "UNAUTHORIZED";
+    remainingAttempts = 0;
+    isExhausted = true;
+  }
+
+  const trialStartIso = candidateData.trialStartDate ? new Date(toMillis(candidateData.trialStartDate)).toISOString() : null;
+  const trialExpiryIso = candidateData.trialExpiryDate ? new Date(toMillis(candidateData.trialExpiryDate)).toISOString() : null;
+
+  return {
+    candidateId,
+    isPaid,
+    isTrialActive,
+    subscriptionStatus: candidateData.subscriptionStatus || "none",
+    subscriptionPlanId: candidateData.subscriptionPlanId || null,
+    trialStartDate: trialStartIso,
+    trialExpiryDate: trialExpiryIso,
+    existingTrialAiUsageCount: existingCount,
+    assessmentCount,
+    careerReadinessCount,
+    combinedHistoricalCount,
+    proposedUsageCount,
+    remainingAttempts,
+    isExhausted,
+    accessDecision,
+    evidence,
+    isComplete: true,
+  };
+}
+
+/**
+ * Runs a dry-run audit or live backfill migration of historical AI usage.
+ *
+ * SAFETY INVARIANTS:
+ * 1. Dry run makes zero writes to Firestore.
+ * 2. Live migration only updates trialAiUsageCount and migration metadata.
+ * 3. Never overwrites a higher verified count with a lower count.
+ * 4. Strictly preserves trialStartDate, trialExpiryDate, subscriptionStatus, and subscriptionPlanId.
+ * 5. Idempotent: re-running produces zero mutations if counters are already up-to-date.
+ */
+export async function runHistoricalUsageMigration(
+  db: FirebaseFirestore.Firestore,
+  options: {
+    dryRun?: boolean;
+    candidateUids?: string[];
+    batchSize?: number;
+    maxCandidates?: number;
+  } = {}
+): Promise<MigrationSummary> {
+  const dryRun = options.dryRun ?? true;
+  const batchSize = options.batchSize || 50;
+  const targetUids = options.candidateUids;
+
+  const candidateDocs: FirebaseFirestore.DocumentSnapshot[] = [];
+
+  if (targetUids && targetUids.length > 0) {
+    for (const uid of targetUids) {
+      const doc = await db.collection("candidates").doc(uid).get();
+      if (doc.exists) {
+        candidateDocs.push(doc);
+      }
+    }
+  } else {
+    let query: FirebaseFirestore.Query = db.collection("candidates");
+    if (options.maxCandidates) {
+      query = query.limit(options.maxCandidates);
+    }
+    const snapshot = await query.get();
+    snapshot.forEach((doc: any) => candidateDocs.push(doc));
+  }
+
+  const summary: MigrationSummary = {
+    dryRun,
+    totalExamined: candidateDocs.length,
+    activeTrialUsers: 0,
+    paidUsers: 0,
+    freeOrExpiredUsers: 0,
+    usersWithExistingCounter: 0,
+    usersMissingCounter: 0,
+    usersWithHistoricalUsage: 0,
+    usersCounterWillIncrease: 0,
+    usersWillBeBlocked: 0,
+    usersRetainingAttempts: 0,
+    usersWithIncompleteData: 0,
+    details: [],
+  };
+
+  const toUpdate: { docRef: FirebaseFirestore.DocumentReference; audit: CandidateHistoricalAudit; previousCount: number | null }[] = [];
+
+  for (const doc of candidateDocs) {
+    const candidateData = doc.data() || {};
+    const audit = await auditCandidateHistoricalAiUsage(db, doc.id, candidateData);
+
+    summary.details.push(audit);
+
+    if (audit.isPaid) summary.paidUsers++;
+    else if (audit.isTrialActive) summary.activeTrialUsers++;
+    else summary.freeOrExpiredUsers++;
+
+    if (audit.existingTrialAiUsageCount !== null) {
+      summary.usersWithExistingCounter++;
+    } else {
+      summary.usersMissingCounter++;
+    }
+
+    if (audit.combinedHistoricalCount > 0) {
+      summary.usersWithHistoricalUsage++;
+    }
+
+    const previous = audit.existingTrialAiUsageCount ?? 0;
+    const willIncrease = audit.proposedUsageCount > previous || audit.existingTrialAiUsageCount === null;
+
+    if (willIncrease) {
+      summary.usersCounterWillIncrease++;
+      toUpdate.push({
+        docRef: doc.ref,
+        audit,
+        previousCount: audit.existingTrialAiUsageCount,
+      });
+    }
+
+    if (audit.isTrialActive) {
+      if (audit.isExhausted) {
+        summary.usersWillBeBlocked++;
+      } else {
+        summary.usersRetainingAttempts++;
+      }
+    }
+
+    if (!audit.isComplete) {
+      summary.usersWithIncompleteData++;
+    }
+  }
+
+  // If live mode, apply updates in batches
+  if (!dryRun && toUpdate.length > 0) {
+    for (let i = 0; i < toUpdate.length; i += batchSize) {
+      const chunk = toUpdate.slice(i, i + batchSize);
+      const batch = db.batch();
+
+      for (const item of chunk) {
+        const payload: Record<string, any> = {
+          trialAiUsageCount: item.audit.proposedUsageCount,
+          lastUpdated: new Date().toISOString(),
+          historicalAiUsageMigration: {
+            migratedAt: admin.firestore.FieldValue.serverTimestamp(),
+            assessmentCount: item.audit.assessmentCount,
+            careerReadinessCount: item.audit.careerReadinessCount,
+            combinedHistoricalCount: item.audit.combinedHistoricalCount,
+            previousCount: item.previousCount,
+            migratedCount: item.audit.proposedUsageCount,
+            isIdempotent: true,
+          },
+        };
+
+        if (item.audit.proposedUsageCount > 0) {
+          payload.lastAiUsageAt = admin.firestore.FieldValue.serverTimestamp();
+        }
+
+        batch.update(item.docRef, payload);
+      }
+
+      await batch.commit();
+    }
+  }
+
+  return summary;
+}

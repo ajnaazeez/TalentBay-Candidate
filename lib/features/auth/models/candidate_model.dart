@@ -64,19 +64,59 @@ class CandidateModel {
 
   // Subscription & Trial Fields
   final bool isPremium;
+  final String? subscriptionPlanId;
   final DateTime? subscriptionExpiryDate;
   final String? subscriptionStatus; // 'active', 'expired', 'none', 'trial'
   final bool hasUsedTrial;
   final DateTime? trialStartDate;
   final DateTime? trialExpiryDate;
+  final int trialAiUsageCount;
   final String? appleSubscriptionId;
   final Map<String, dynamic>? latestGeneratedCv;
 
+  /// Maximum combined AI Skill Assessment and Career Readiness generations allowed during trial.
+  static const int maxTrialAiAttempts = 3;
+
+  /// Returns remaining trial AI generations (Assessment + Career Readiness combined).
+  /// For active paid subscribers, returns 999 (unlimited).
+  int get remainingTrialAiAttempts {
+    if (hasActivePaidPremium) return 999;
+    final remaining = maxTrialAiAttempts - trialAiUsageCount;
+    return remaining < 0 ? 0 : remaining;
+  }
+
+  /// Returns true if the user is an active trial user who has exhausted all 3 shared AI attempts.
+  /// Paid subscribers always return false.
+  bool get hasExhaustedTrialAiQuota {
+    if (hasActivePaidPremium) return false;
+    if (!isTrialActive) return true;
+    return trialAiUsageCount >= maxTrialAiAttempts;
+  }
+
   /// Returns true if the user currently holds an active, unexpired 7-day free trial.
+  /// Invariants:
+  /// 1. If trialExpiryDate exists, it is the authoritative trusted timestamp for the 7-day trial.
+  /// 2. If trialExpiryDate is not set, check if the account holds a trial status or plan with subscriptionExpiryDate.
+  /// 3. Past expiry date always means expired. Missing expiry date never grants trial access.
+  /// 4. Active paid subscribers are never treated as trial.
   bool get isTrialActive {
-    if (!isPremium || subscriptionStatus != 'trial') return false;
-    if (trialExpiryDate == null) return false;
-    return trialExpiryDate!.isAfter(DateTime.now());
+    if (hasActivePaidPremium) return false;
+
+    // 1. Authoritative trial timestamp check (matches backend entitlement.ts Precedence 2)
+    if (trialExpiryDate != null) {
+      return trialExpiryDate!.isAfter(DateTime.now());
+    }
+
+    // 2. Alternative trial plan/status check when trialExpiryDate is not yet populated
+    final hasTrialStatusOrPlan = subscriptionStatus == 'trial' ||
+        subscriptionPlanId == '7_days_trial' ||
+        subscriptionPlanId == 'free_trial_7d';
+
+    if (hasTrialStatusOrPlan && subscriptionExpiryDate != null) {
+      return subscriptionExpiryDate!.isAfter(DateTime.now());
+    }
+
+    return false;
   }
 
   /// Returns true if the user holds an active, verified paid Premium subscription.
@@ -85,10 +125,31 @@ class CandidateModel {
     if (!isPremium) return false;
     // An active free trial must NOT be treated as an active Premium subscription for AI CV access.
     if (subscriptionStatus == 'trial') return false;
-    if (subscriptionStatus == 'expired' || subscriptionStatus == 'none') return false;
-    if (subscriptionExpiryDate != null && subscriptionExpiryDate!.isBefore(DateTime.now())) {
+    if (subscriptionPlanId == '7_days_trial' ||
+        subscriptionPlanId == 'free_trial_7d') {
       return false;
     }
+    if (subscriptionStatus == 'expired' ||
+        subscriptionStatus == 'none' ||
+        subscriptionStatus == 'cancelled') {
+      return false;
+    }
+    if (subscriptionExpiryDate != null &&
+        subscriptionExpiryDate!.isBefore(DateTime.now())) {
+      return false;
+    }
+
+    // If candidate has an active unexpired trialExpiryDate and has NOT purchased an explicit paid plan:
+    final planId = (subscriptionPlanId ?? '').trim();
+    final isExplicitPaidPlan = planId.isNotEmpty &&
+        planId != '7_days_trial' &&
+        planId != 'free_trial_7d';
+    if (!isExplicitPaidPlan &&
+        trialExpiryDate != null &&
+        trialExpiryDate!.isAfter(DateTime.now())) {
+      return false;
+    }
+
     return true;
   }
 
@@ -128,11 +189,13 @@ class CandidateModel {
     this.accountStatus = 'Active',
     required this.lastUpdated,
     this.isPremium = false,
+    this.subscriptionPlanId,
     this.subscriptionExpiryDate,
     this.subscriptionStatus = 'none',
     this.hasUsedTrial = false,
     this.trialStartDate,
     this.trialExpiryDate,
+    this.trialAiUsageCount = 0,
     this.appleSubscriptionId,
     this.latestGeneratedCv,
   });
@@ -175,12 +238,18 @@ class CandidateModel {
       'accountStatus': accountStatus,
       'lastUpdated': lastUpdated.toIso8601String(),
       'isPremium': isPremium,
-      'subscriptionExpiryDate': subscriptionExpiryDate?.toIso8601String(),
+      if (subscriptionPlanId != null) 'subscriptionPlanId': subscriptionPlanId,
+      if (subscriptionExpiryDate != null)
+        'subscriptionExpiryDate': subscriptionExpiryDate?.toIso8601String(),
       'subscriptionStatus': subscriptionStatus,
       'hasUsedTrial': hasUsedTrial,
-      if (trialStartDate != null) 'trialStartDate': trialStartDate!.toIso8601String(),
-      if (trialExpiryDate != null) 'trialExpiryDate': trialExpiryDate!.toIso8601String(),
-      'appleSubscriptionId': appleSubscriptionId,
+      if (trialStartDate != null)
+        'trialStartDate': trialStartDate!.toIso8601String(),
+      if (trialExpiryDate != null)
+        'trialExpiryDate': trialExpiryDate!.toIso8601String(),
+      'trialAiUsageCount': trialAiUsageCount,
+      if (appleSubscriptionId != null)
+        'appleSubscriptionId': appleSubscriptionId,
       if (latestGeneratedCv != null) 'latestGeneratedCv': latestGeneratedCv,
     };
   }
@@ -199,6 +268,21 @@ class CandidateModel {
     DateTime? parseNullableDate(dynamic val) {
       if (val == null) return null;
       if (val is Timestamp) return val.toDate();
+      if (val is DateTime) return val;
+      if (val is int) {
+        return DateTime.fromMillisecondsSinceEpoch(
+          val > 100000000000 ? val : val * 1000,
+        );
+      }
+      if (val is Map) {
+        final sec = val['_seconds'] ?? val['seconds'];
+        final nano = val['_nanoseconds'] ?? val['nanoseconds'] ?? 0;
+        if (sec is int) {
+          return DateTime.fromMillisecondsSinceEpoch(
+            sec * 1000 + (nano is int ? (nano / 1000000).round() : 0),
+          );
+        }
+      }
       if (val is String) {
         try {
           return DateTime.parse(val);
@@ -300,11 +384,15 @@ class CandidateModel {
       accountStatus: map['accountStatus']?.toString() ?? 'Active',
       lastUpdated: parseDate(map['lastUpdated']),
       isPremium: map['isPremium'] is bool ? map['isPremium'] as bool : false,
+      subscriptionPlanId: map['subscriptionPlanId']?.toString(),
       subscriptionExpiryDate: parseNullableDate(map['subscriptionExpiryDate']),
       subscriptionStatus: map['subscriptionStatus']?.toString() ?? 'none',
       hasUsedTrial: map['hasUsedTrial'] is bool ? map['hasUsedTrial'] as bool : false,
       trialStartDate: parseNullableDate(map['trialStartDate']),
       trialExpiryDate: parseNullableDate(map['trialExpiryDate']),
+      trialAiUsageCount: (map['trialAiUsageCount'] is num)
+          ? (map['trialAiUsageCount'] as num).toInt()
+          : 0,
       appleSubscriptionId: map['appleSubscriptionId']?.toString(),
       latestGeneratedCv: (map['latestGeneratedCv'] is Map)
           ? Map<String, dynamic>.from(map['latestGeneratedCv'] as Map)
@@ -348,11 +436,13 @@ class CandidateModel {
     String? accountStatus,
     DateTime? lastUpdated,
     bool? isPremium,
+    String? subscriptionPlanId,
     DateTime? subscriptionExpiryDate,
     String? subscriptionStatus,
     bool? hasUsedTrial,
     DateTime? trialStartDate,
     DateTime? trialExpiryDate,
+    int? trialAiUsageCount,
     String? appleSubscriptionId,
     Map<String, dynamic>? latestGeneratedCv,
   }) {
@@ -393,12 +483,14 @@ class CandidateModel {
       accountStatus: accountStatus ?? this.accountStatus,
       lastUpdated: lastUpdated ?? this.lastUpdated,
       isPremium: isPremium ?? this.isPremium,
+      subscriptionPlanId: subscriptionPlanId ?? this.subscriptionPlanId,
       subscriptionExpiryDate:
           subscriptionExpiryDate ?? this.subscriptionExpiryDate,
       subscriptionStatus: subscriptionStatus ?? this.subscriptionStatus,
       hasUsedTrial: hasUsedTrial ?? this.hasUsedTrial,
       trialStartDate: trialStartDate ?? this.trialStartDate,
       trialExpiryDate: trialExpiryDate ?? this.trialExpiryDate,
+      trialAiUsageCount: trialAiUsageCount ?? this.trialAiUsageCount,
       appleSubscriptionId: appleSubscriptionId ?? this.appleSubscriptionId,
       latestGeneratedCv: latestGeneratedCv ?? this.latestGeneratedCv,
     );

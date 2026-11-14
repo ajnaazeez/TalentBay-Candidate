@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 import '../../auth/models/candidate_model.dart';
 import '../models/ai_cv_model.dart';
 import '../models/profile_sections.dart';
+import 'ai_cv_subscription_guard.dart';
 
 final aiCvServiceProvider = Provider<AiCvService>((ref) {
   return AiCvService();
@@ -40,6 +41,13 @@ class AiCvService {
     Map<String, String>? customLanguages,
     String? customSummary,
   }) async {
+    // 0. Entitlement Check: Prevent free/expired users from bypassing access via offline fallback
+    if (!AiCvSubscriptionGuard.hasAccess(candidate)) {
+      throw FirebaseFunctionsException(
+        code: 'permission-denied',
+        message: 'An active subscription or free trial is required to generate AI CVs.',
+      );
+    }
     final effectiveTargetRole = (targetJobRole != null && targetJobRole.trim().isNotEmpty)
         ? targetJobRole.trim()
         : (candidate.designation?.trim().isNotEmpty == true)
@@ -162,11 +170,30 @@ class AiCvService {
           );
         }
       }
+    } on FirebaseFunctionsException catch (e) {
+      final code = e.code.toLowerCase();
+      final msg = (e.message ?? '').toLowerCase();
+      if (code == 'permission-denied' ||
+          code == 'unauthenticated' ||
+          msg.contains('permission-denied') ||
+          msg.contains('unauthenticated') ||
+          msg.contains('subscription') ||
+          msg.contains('trial')) {
+        debugPrint('[AiCvService] Backend auth/entitlement rejected: ${e.code} - ${e.message}');
+        rethrow;
+      }
+      debugPrint('[AiCvService] Backend callable non-auth error: $e. Using resilient local ATS builder.');
     } catch (e) {
+      final errStr = e.toString().toLowerCase();
+      if (errStr.contains('permission-denied') ||
+          errStr.contains('unauthenticated') ||
+          errStr.contains('permission denied')) {
+        rethrow;
+      }
       debugPrint('[AiCvService] Backend callable error: $e. Using resilient local ATS builder.');
     }
 
-    // Local ATS Optimization Fallback (Resilient offline & honest ATS structuring)
+    // Local ATS Optimization Fallback (Resilient offline & honest ATS structuring for entitled candidates)
     return _buildLocalAtsCv(
       candidate: candidate,
       fullName: fullName,
@@ -190,7 +217,15 @@ class AiCvService {
     required String section,
     required Map<String, dynamic> sectionData,
     String? targetJobRole,
+    CandidateModel? candidate,
   }) async {
+    if (candidate != null && !AiCvSubscriptionGuard.hasAccess(candidate)) {
+      throw FirebaseFunctionsException(
+        code: 'permission-denied',
+        message: 'An active subscription or free trial is required to regenerate CV sections.',
+      );
+    }
+
     try {
       final functions = _resolveFunctions();
       if (functions != null) {
@@ -206,7 +241,26 @@ class AiCvService {
           return data['data'];
         }
       }
+    } on FirebaseFunctionsException catch (e) {
+      final code = e.code.toLowerCase();
+      final msg = (e.message ?? '').toLowerCase();
+      if (code == 'permission-denied' ||
+          code == 'unauthenticated' ||
+          msg.contains('permission-denied') ||
+          msg.contains('unauthenticated') ||
+          msg.contains('subscription') ||
+          msg.contains('trial')) {
+        debugPrint('[AiCvService] regenerateSection auth/entitlement rejected: ${e.code} - ${e.message}');
+        rethrow;
+      }
+      debugPrint('[AiCvService] regenerateSection backend error: $e. Falling back to local enhancer.');
     } catch (e) {
+      final errStr = e.toString().toLowerCase();
+      if (errStr.contains('permission-denied') ||
+          errStr.contains('unauthenticated') ||
+          errStr.contains('permission denied')) {
+        rethrow;
+      }
       debugPrint('[AiCvService] regenerateSection backend error: $e. Falling back to local enhancer.');
     }
 

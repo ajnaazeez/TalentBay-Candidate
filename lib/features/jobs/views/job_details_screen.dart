@@ -75,6 +75,7 @@ class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
         final application = JobApplicationModel(
           applicationId: '${job.jobId}_$effectiveCandidateId',
           jobId: job.jobId,
+          companyId: job.companyId,
           candidateId: effectiveCandidateId,
           resumeUrl: candidate?.resumeUrl ?? '',
           coverLetter: '',
@@ -467,7 +468,6 @@ class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
             final application = snapshot.data;
             final status = application?.applicationStatus.toLowerCase() ?? '';
             final isWaiting = snapshot.connectionState == ConnectionState.waiting;
-            final isCandidateLoading = candidateState.isLoading;
 
             final hasActuallyApplied = application != null && status != 'invited';
             final hasActuallyBeenInvited = application != null && status == 'invited';
@@ -641,8 +641,6 @@ class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
 
   Widget _buildMinimalInfoGrid(BuildContext context, JobModel job) {
     final currency = job.salary.currency.isNotEmpty ? job.salary.currency : 'INR';
-    final minSalary = job.salary.min.toStringAsFixed(0);
-    final maxSalary = job.salary.max.toStringAsFixed(0);
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,

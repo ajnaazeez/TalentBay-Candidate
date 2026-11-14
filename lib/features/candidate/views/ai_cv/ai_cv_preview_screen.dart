@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../auth/models/candidate_model.dart';
 import '../../controllers/candidate_controller.dart';
 import '../../models/ai_cv_model.dart';
 import '../../controllers/ai_cv_controller.dart';
 import 'package:talentbay_candidate/features/payment/views/subscription_prompt_dialog.dart';
+import '../../services/ai_cv_subscription_guard.dart';
 import '../../utils/ats_cv_pdf_generator.dart';
 import 'widgets/ai_cv_edit_dialogs.dart';
 
@@ -45,6 +47,17 @@ class _AiCvPreviewScreenState extends ConsumerState<AiCvPreviewScreen>
   }
 
   Future<void> _downloadPdf() async {
+    final candidate = ref.read(candidateControllerProvider).value;
+    if (candidate == null || !candidate.hasActivePaidPremium) {
+      SubscriptionPromptDialog.show(
+        context,
+        customTitle: 'AI CV CREATION (PREMIUM)',
+        customMessage:
+            'Remove the watermark and unlock your AI-generated CV. Upgrade to Premium to download and save your CV without the TalentBay Preview watermark.',
+      );
+      return;
+    }
+
     setState(() => _isExporting = true);
     try {
       await AtsCvPdfGenerator.downloadAndOpenPdf(_cv, context);
@@ -83,6 +96,17 @@ class _AiCvPreviewScreenState extends ConsumerState<AiCvPreviewScreen>
   }
 
   Future<void> _sharePdf() async {
+    final candidate = ref.read(candidateControllerProvider).value;
+    if (candidate == null || !candidate.hasActivePaidPremium) {
+      SubscriptionPromptDialog.show(
+        context,
+        customTitle: 'AI CV CREATION (PREMIUM)',
+        customMessage:
+            'Remove the watermark and unlock your AI-generated CV. Upgrade to Premium to download and save your CV without the TalentBay Preview watermark.',
+      );
+      return;
+    }
+
     try {
       await AtsCvPdfGenerator.sharePdf(_cv);
     } catch (e) {
@@ -99,11 +123,12 @@ class _AiCvPreviewScreenState extends ConsumerState<AiCvPreviewScreen>
 
   Future<void> _saveCv() async {
     final candidate = ref.read(candidateControllerProvider).value;
-    if (candidate != null && !candidate.hasActivePaidPremium) {
+    if (candidate == null || !candidate.hasActivePaidPremium) {
       SubscriptionPromptDialog.show(
         context,
-        customTitle: 'PREMIUM REQUIRED',
-        customMessage: 'Saving AI CVs requires an active Premium subscription.',
+        customTitle: 'AI CV CREATION (PREMIUM)',
+        customMessage:
+            'Remove the watermark and unlock your AI-generated CV. Upgrade to Premium to download and save your CV without the TalentBay Preview watermark.',
       );
       return;
     }
@@ -156,6 +181,68 @@ class _AiCvPreviewScreenState extends ConsumerState<AiCvPreviewScreen>
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final aiCvState = ref.watch(aiCvControllerProvider);
+    final candidate = ref.watch(candidateControllerProvider).value;
+    final hasAccess = AiCvSubscriptionGuard.hasAccess(candidate);
+
+    if (!hasAccess) {
+      return Scaffold(
+        backgroundColor: isDark ? AppColors.backgroundDark : AppColors.surfaceLight,
+        appBar: AppBar(
+          title: const Text('ATS Resume Preview', style: TextStyle(fontWeight: FontWeight.bold)),
+          backgroundColor: isDark ? AppColors.surfaceDark : Colors.white,
+          foregroundColor: isDark ? Colors.white : Colors.black,
+          elevation: 0,
+        ),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24.0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.lock_outline, size: 64, color: AppColors.orangeAccent),
+                const SizedBox(height: 16),
+                Text(
+                  'Subscription Required',
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                    color: isDark ? AppColors.textMainDark : AppColors.textMainLight,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'An active subscription or free trial is required to preview AI CVs. Upgrade your plan to view and manage your resumes.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: isDark ? AppColors.textSubDark : AppColors.textSubLight,
+                  ),
+                ),
+                const SizedBox(height: 24),
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.workspace_premium),
+                  label: const Text('Upgrade to Premium'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: isDark ? AppColors.primaryDark : AppColors.primaryLight,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: () {
+                    SubscriptionPromptDialog.show(
+                      context,
+                      customTitle: 'AI CV CREATION (PREMIUM)',
+                      customMessage:
+                          'AI CV Creation is an exclusive Premium feature. Upgrade to Premium to generate ATS-optimized resumes.',
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
 
     return Scaffold(
       backgroundColor: isDark ? AppColors.backgroundDark : AppColors.surfaceLight,
@@ -211,22 +298,62 @@ class _AiCvPreviewScreenState extends ConsumerState<AiCvPreviewScreen>
         controller: _tabController,
         children: [
           // Tab 1: Interactive Editor with inline controls & regeneration
-          _buildInteractiveView(isDark, aiCvState),
+          _buildInteractiveView(isDark, aiCvState, candidate),
 
           // Tab 2: Native PDF Preview using PdfPreview
-          _buildPdfPreviewWidget(),
+          _buildPdfPreviewWidget(candidate),
         ],
       ),
       bottomNavigationBar: _buildBottomActionBar(isDark, aiCvState),
     );
   }
 
-  Widget _buildInteractiveView(bool isDark, AiCvState state) {
+  Widget _buildInteractiveView(bool isDark, AiCvState state, CandidateModel? candidate) {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16.0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // 7-Day Free Trial Notice Banner
+          if (candidate != null && !candidate.hasActivePaidPremium && candidate.isTrialActive) ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: AppColors.orangeAccent.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppColors.orangeAccent.withValues(alpha: 0.3)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.water_drop_outlined, color: AppColors.orangeAccent, size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '7-Day Trial Preview: TalentBay watermark is active on PDF exports. Upgrade to Premium to export, download, or save clean PDFs.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: isDark ? AppColors.textMainDark : AppColors.textMainLight,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      SubscriptionPromptDialog.show(
+                        context,
+                        customTitle: 'AI CV CREATION (PREMIUM)',
+                        customMessage:
+                            'Remove the watermark and unlock your AI-generated CV. Upgrade to Premium to download and save your CV without the TalentBay Preview watermark.',
+                      );
+                    },
+                    child: const Text('Upgrade'),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+
           // ATS Compatibility Status Indicator
           _buildAtsComplianceBadge(isDark),
           const SizedBox(height: 16),
@@ -936,11 +1063,12 @@ class _AiCvPreviewScreenState extends ConsumerState<AiCvPreviewScreen>
     );
   }
 
-  Widget _buildPdfPreviewWidget() {
+  Widget _buildPdfPreviewWidget(CandidateModel? candidate) {
+    final isPaid = candidate?.hasActivePaidPremium ?? false;
     return PdfPreview(
-      build: (format) => AtsCvPdfGenerator.generatePdfBytes(_cv),
-      allowPrinting: true,
-      allowSharing: true,
+      build: (format) => AtsCvPdfGenerator.generatePdfBytes(_cv, isWatermarked: !isPaid),
+      allowPrinting: isPaid,
+      allowSharing: isPaid,
       canChangePageFormat: false,
       canChangeOrientation: false,
       canDebug: false,

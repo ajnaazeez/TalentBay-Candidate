@@ -1,3 +1,4 @@
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:talentbay_candidate/features/auth/models/candidate_model.dart';
 import 'package:talentbay_candidate/features/candidate/models/ai_cv_model.dart';
@@ -38,7 +39,7 @@ void main() {
       );
       expect(freeCandidate.hasActivePaidPremium, isFalse);
 
-      // 3. Active 7-day trial candidate (Free trial must NOT unlock AI CV creation)
+      // 3. Active 7-day trial candidate (Permitted to generate & preview with watermark)
       final trialCandidate = CandidateModel(
         uid: 'user_trial_123',
         email: 'trial@candidate.com',
@@ -63,8 +64,48 @@ void main() {
       );
       expect(
         AiCvSubscriptionGuard.hasAccess(trialCandidate),
+        isTrue,
+        reason: 'Trial candidate MUST have access to AI CV Creation under Step 27',
+      );
+      expect(
+        AiCvSubscriptionGuard.hasPaidAccess(trialCandidate),
         isFalse,
-        reason: 'Trial candidate must NOT have access to AI CV Creation',
+        reason: 'Trial candidate must NOT have paid access (watermark and export blocking required)',
+      );
+
+      // 3b. Active 7-day trial candidate where isPremium is false or not set (Standard Firestore trial)
+      final standardTrialCandidate = CandidateModel(
+        uid: 'user_trial_standard_456',
+        email: 'trial_standard@candidate.com',
+        createdAt: DateTime.now(),
+        lastUpdated: DateTime.now(),
+        isPremium: false,
+        subscriptionPlanId: '7_days_trial',
+        subscriptionStatus: 'trial',
+        hasUsedTrial: true,
+        trialStartDate: DateTime.now(),
+        trialExpiryDate: DateTime.now().add(const Duration(days: 5)),
+      );
+
+      expect(
+        standardTrialCandidate.isTrialActive,
+        isTrue,
+        reason: 'Trial candidate with isPremium: false must still have active trial',
+      );
+      expect(
+        standardTrialCandidate.hasActivePaidPremium,
+        isFalse,
+        reason: 'Standard trial candidate is not paid premium',
+      );
+      expect(
+        AiCvSubscriptionGuard.hasAccess(standardTrialCandidate),
+        isTrue,
+        reason: 'Standard trial candidate MUST have access to Generate CV directly',
+      );
+      expect(
+        AiCvSubscriptionGuard.hasPaidAccess(standardTrialCandidate),
+        isFalse,
+        reason: 'Standard trial candidate must NOT have unwatermarked download/save access',
       );
 
       // 4. Expired trial candidate
@@ -130,6 +171,160 @@ void main() {
         isFalse,
         reason: 'Expired premium subscriber must be restricted',
       );
+    });
+  });
+
+  group('isTrialActive Targeted Verification Tests (Invariants 1-5)', () {
+    final now = DateTime.now();
+
+    test('1. Trial is active when trialExpiryDate is valid and in the future across standard trial account shapes', () {
+      // Future trialExpiryDate with default subscriptionStatus: 'none' is active
+      final trialWithDefaultStatus = CandidateModel(
+        uid: 'user_trial_default_status',
+        email: 'trial_default@example.com',
+        createdAt: now,
+        lastUpdated: now,
+        isPremium: false,
+        subscriptionStatus: 'none',
+        subscriptionPlanId: null,
+        trialExpiryDate: now.add(const Duration(days: 4)),
+      );
+      expect(trialWithDefaultStatus.isTrialActive, isTrue);
+
+      // Future expiry date WITH subscriptionStatus: trial is active
+      final validTrialStatus = CandidateModel(
+        uid: 'user_valid_trial_1',
+        email: 'trial1@example.com',
+        createdAt: now,
+        lastUpdated: now,
+        isPremium: false,
+        subscriptionStatus: 'trial',
+        trialExpiryDate: now.add(const Duration(days: 4)),
+      );
+      expect(validTrialStatus.isTrialActive, isTrue);
+
+      // Future expiry date WITH subscriptionPlanId: 7_days_trial is active
+      final validTrialPlan = CandidateModel(
+        uid: 'user_valid_trial_2',
+        email: 'trial2@example.com',
+        createdAt: now,
+        lastUpdated: now,
+        isPremium: false,
+        subscriptionPlanId: '7_days_trial',
+        subscriptionStatus: 'active',
+        trialExpiryDate: now.add(const Duration(days: 4)),
+      );
+      expect(validTrialPlan.isTrialActive, isTrue);
+
+      // Future expiry date WITH subscriptionPlanId: free_trial_7d is active
+      final validTrialPlan2 = CandidateModel(
+        uid: 'user_valid_trial_3',
+        email: 'trial3@example.com',
+        createdAt: now,
+        lastUpdated: now,
+        isPremium: false,
+        subscriptionPlanId: 'free_trial_7d',
+        subscriptionStatus: 'active',
+        trialExpiryDate: now.add(const Duration(days: 4)),
+      );
+      expect(validTrialPlan2.isTrialActive, isTrue);
+
+      // Alternative: trialExpiryDate is null, but subscriptionPlanId is 7_days_trial with valid subscriptionExpiryDate
+      final validAlternativePlan = CandidateModel(
+        uid: 'user_valid_trial_alt',
+        email: 'trial_alt@example.com',
+        createdAt: now,
+        lastUpdated: now,
+        isPremium: true,
+        subscriptionPlanId: '7_days_trial',
+        subscriptionStatus: 'trial',
+        trialExpiryDate: null,
+        subscriptionExpiryDate: now.add(const Duration(days: 5)),
+      );
+      expect(validAlternativePlan.isTrialActive, isTrue);
+    });
+
+    test('2. A past expiry date must always mean trial is expired, even if subscriptionPlanId remains 7_days_trial', () {
+      final pastTrialPlan = CandidateModel(
+        uid: 'user_past_trial_plan',
+        email: 'past_plan@example.com',
+        createdAt: now,
+        lastUpdated: now,
+        isPremium: false,
+        subscriptionPlanId: '7_days_trial',
+        subscriptionStatus: 'active',
+        trialExpiryDate: now.subtract(const Duration(days: 1)),
+      );
+      expect(pastTrialPlan.isTrialActive, isFalse);
+
+      final pastTrialStatus = CandidateModel(
+        uid: 'user_past_trial_status',
+        email: 'past_status@example.com',
+        createdAt: now,
+        lastUpdated: now,
+        isPremium: false,
+        subscriptionStatus: 'trial',
+        trialExpiryDate: now.subtract(const Duration(hours: 2)),
+      );
+      expect(pastTrialStatus.isTrialActive, isFalse);
+    });
+
+    test('3. A missing expiry date must not grant trial access', () {
+      final missingDatesTrialPlan = CandidateModel(
+        uid: 'user_missing_dates',
+        email: 'missing@example.com',
+        createdAt: now,
+        lastUpdated: now,
+        isPremium: false,
+        subscriptionPlanId: '7_days_trial',
+        subscriptionStatus: 'trial',
+        trialExpiryDate: null,
+        subscriptionExpiryDate: null,
+      );
+      expect(missingDatesTrialPlan.isTrialActive, isFalse);
+    });
+
+    test('4. Ensure paid subscribers are not affected (never treated as trial)', () {
+      final activePaidUser = CandidateModel(
+        uid: 'user_paid_vip',
+        email: 'paid@example.com',
+        createdAt: now,
+        lastUpdated: now,
+        isPremium: true,
+        subscriptionPlanId: 'monthly',
+        subscriptionStatus: 'active',
+        subscriptionExpiryDate: now.add(const Duration(days: 20)),
+        trialExpiryDate: now.subtract(const Duration(days: 30)),
+      );
+      expect(activePaidUser.hasActivePaidPremium, isTrue);
+      expect(activePaidUser.isTrialActive, isFalse);
+      expect(AiCvSubscriptionGuard.hasPaidAccess(activePaidUser), isTrue);
+    });
+
+    test('5. Trial user purchasing subscription unlocks paid access immediately', () {
+      final trialUser = CandidateModel(
+        uid: 'user_trial_to_paid',
+        email: 'trial2paid@example.com',
+        createdAt: now,
+        lastUpdated: now,
+        isPremium: false,
+        subscriptionStatus: 'trial',
+        trialExpiryDate: now.add(const Duration(days: 4)),
+      );
+      expect(trialUser.isTrialActive, isTrue);
+      expect(trialUser.hasActivePaidPremium, isFalse);
+      expect(AiCvSubscriptionGuard.hasPaidAccess(trialUser), isFalse);
+
+      // User upgrades to 1 Month Premium during trial
+      final upgradedUser = trialUser.copyWith(
+        isPremium: true,
+        subscriptionStatus: 'active',
+        subscriptionPlanId: 'premium_1m',
+        subscriptionExpiryDate: now.add(const Duration(days: 30)),
+      );
+      expect(upgradedUser.hasActivePaidPremium, isTrue);
+      expect(upgradedUser.isTrialActive, isFalse);
+      expect(AiCvSubscriptionGuard.hasPaidAccess(upgradedUser), isTrue);
     });
   });
 
@@ -266,6 +461,9 @@ void main() {
         lastName: 'Vance',
         designation: 'Backend Engineer',
         aboutMe: 'Passionate developer building high scale APIs and microservices.',
+        isPremium: true,
+        subscriptionStatus: 'active',
+        subscriptionExpiryDate: DateTime.now().add(const Duration(days: 30)),
         createdAt: DateTime.now(),
         lastUpdated: DateTime.now(),
         currentLocation: const Address(city: 'Pune', state: 'Maharashtra', country: 'India'),
@@ -331,6 +529,86 @@ void main() {
       for (final bullet in exp.bulletPoints) {
         expect(bullet.endsWith('.'), isTrue);
       }
+    });
+
+    test('AiCvService rejects free candidate with permission-denied without falling back to local generation', () async {
+      final freeCandidate = CandidateModel(
+        uid: 'candidate_free_001',
+        email: 'candidate.free@example.com',
+        firstName: 'Free',
+        lastName: 'User',
+        isPremium: false,
+        subscriptionStatus: 'none',
+        createdAt: DateTime.now(),
+        lastUpdated: DateTime.now(),
+      );
+
+      final service = AiCvService();
+      expect(
+        () async => await service.generateAiCv(
+          candidate: freeCandidate,
+          targetJobRole: 'Junior Developer',
+        ),
+        throwsA(isA<FirebaseFunctionsException>().having(
+          (e) => e.code,
+          'code',
+          'permission-denied',
+        )),
+      );
+    });
+
+    test('AiCvService rejects expired trial candidate with permission-denied without falling back to local generation', () async {
+      final expiredCandidate = CandidateModel(
+        uid: 'candidate_expired_002',
+        email: 'candidate.expired@example.com',
+        firstName: 'Expired',
+        lastName: 'User',
+        isPremium: false,
+        subscriptionStatus: 'expired',
+        hasUsedTrial: true,
+        trialExpiryDate: DateTime.now().subtract(const Duration(days: 2)),
+        createdAt: DateTime.now(),
+        lastUpdated: DateTime.now(),
+      );
+
+      final service = AiCvService();
+      expect(
+        () async => await service.generateAiCv(
+          candidate: expiredCandidate,
+          targetJobRole: 'Junior Developer',
+        ),
+        throwsA(isA<FirebaseFunctionsException>().having(
+          (e) => e.code,
+          'code',
+          'permission-denied',
+        )),
+      );
+    });
+
+    test('AiCvService rejects unentitled candidate in regenerateSection without falling back to local enhancer', () async {
+      final freeCandidate = CandidateModel(
+        uid: 'candidate_free_003',
+        email: 'free3@example.com',
+        isPremium: false,
+        subscriptionStatus: 'none',
+        createdAt: DateTime.now(),
+        lastUpdated: DateTime.now(),
+      );
+
+      final service = AiCvService();
+      expect(
+        () async => await service.regenerateSection(
+          section: 'summary',
+          sectionData: {'summary': 'A summary'},
+          targetJobRole: 'Developer',
+          candidate: freeCandidate,
+        ),
+        throwsA(isA<FirebaseFunctionsException>().having(
+          (e) => e.code,
+          'code',
+          'permission-denied',
+        )),
+      );
     });
   });
 
@@ -402,6 +680,12 @@ void main() {
       // Standard PDF magic byte sequence "%PDF-"
       final pdfMagic = String.fromCharCodes(pdfBytes.take(5));
       expect(pdfMagic, '%PDF-');
+
+      // Verify watermarked PDF generation for trial users
+      final watermarkedBytes = await AtsCvPdfGenerator.generatePdfBytes(cv, isWatermarked: true);
+      expect(watermarkedBytes, isNotNull);
+      expect(watermarkedBytes.length, greaterThan(1000));
+      expect(String.fromCharCodes(watermarkedBytes.take(5)), '%PDF-');
     });
   });
 }
