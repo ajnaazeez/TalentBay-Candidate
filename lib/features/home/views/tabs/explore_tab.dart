@@ -6,6 +6,7 @@ import '../../../candidate/controllers/candidate_controller.dart';
 
 import '../../../assessment/repositories/assessment_repository.dart';
 import '../../../assessment/views/assessment_screen.dart';
+import '../../../assessment/views/widgets/assessment_disclaimer_widget.dart';
 import '../../../assessment/models/assessment_model.dart';
 import '../../../assessment/services/assessment_service.dart';
 import '../../../../core/utils/color_helper.dart';
@@ -360,6 +361,14 @@ class _ExploreTabState extends ConsumerState<ExploreTab> {
                 },
               ),
             ),
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
+                child: AssessmentDisclaimerWidget(
+                  isDark: Theme.of(context).brightness == Brightness.dark,
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -580,7 +589,7 @@ class _ExploreTabState extends ConsumerState<ExploreTab> {
     List<AssessmentResult> completedAssessments,
   ) {
     final candidate = ref.read(candidateControllerProvider).value;
-    if (candidate != null && !candidate.isPremium) {
+    if (candidate == null || !candidate.hasActivePaidPremium) {
       SubscriptionPromptDialog.show(context);
       return;
     }

@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../../../jobs/repositories/job_repository.dart';
+import '../../../jobs/models/job_model.dart';
+import '../../../jobs/models/job_application_model.dart';
 import 'package:go_router/go_router.dart';
 import '../../views/widgets/job_card.dart';
 import '../../../../features/jobs/views/job_details_screen.dart';
@@ -20,6 +22,8 @@ import '../../../../notification/providers/notification_provider.dart';
 import '../invitations_screen.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../features/payment/views/subscription_trial_bottom_sheet.dart';
+import '../widgets/premium_video_banner.dart';
+import '../widgets/premium_video_player_dialog.dart';
 
 class HomeTab extends ConsumerStatefulWidget {
   const HomeTab({super.key});
@@ -32,8 +36,10 @@ class _HomeTabState extends ConsumerState<HomeTab>
     with SingleTickerProviderStateMixin {
   late AnimationController _animationController;
   late Stream<List<CompanyModel>> _companiesStream;
+  Stream<List<JobModel>>? _jobsStream;
+  Stream<List<JobApplicationModel>>? _applicationsStream;
+  String? _cachedApplicationsUid;
   String _selectedCategory = 'All';
-  static bool _hasShownTrialPrompt = false;
 
   final List<String> _categories = [
     'All',
@@ -66,6 +72,7 @@ class _HomeTabState extends ConsumerState<HomeTab>
   void initState() {
     super.initState();
     _companiesStream = ref.read(companyRepositoryProvider).getCompanies();
+    _jobsStream = ref.read(jobRepositoryProvider).getJobsStream();
     _loadSearchHistory();
     _animationController = AnimationController(
       vsync: this,
@@ -105,23 +112,6 @@ class _HomeTabState extends ConsumerState<HomeTab>
     final fullName = computedFullName.isNotEmpty
         ? computedFullName
         : (authUser?.email?.split('@').first ?? 'Candidate');
-        
-    if (candidate != null && (candidate.isTrialActive || !candidate.hasUsedTrial) && !_hasShownTrialPrompt) {
-      _hasShownTrialPrompt = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          showModalBottomSheet(
-            context: context,
-            isScrollControlled: true,
-            backgroundColor: Colors.transparent,
-            constraints: BoxConstraints(
-              maxWidth: MediaQuery.of(context).size.shortestSide >= 600 ? 550 : double.infinity,
-            ),
-            builder: (context) => const SubscriptionTrialBottomSheet(),
-          );
-        }
-      });
-    }
 
     // H&M Aesthetic Constants - Dynamic
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -130,10 +120,29 @@ class _HomeTabState extends ConsumerState<HomeTab>
     final subTextColor = isDark ? Colors.grey[400] : Colors.grey[600];
     final borderColor = isDark ? Colors.grey[800]! : Colors.grey[300]!;
 
+    _jobsStream ??= jobRepo.getJobsStream();
+    if (uid != null && (_applicationsStream == null || _cachedApplicationsUid != uid)) {
+      _cachedApplicationsUid = uid;
+      _applicationsStream = jobRepo.getCandidateApplications(uid);
+    }
+    final activeAppStream = _applicationsStream ?? Stream.value(<JobApplicationModel>[]);
+
     return Scaffold(
       backgroundColor: backgroundColor,
-      body: CustomScrollView(
-        slivers: [
+      body: RefreshIndicator(
+        onRefresh: () async {
+          setState(() {
+            _jobsStream = jobRepo.getJobsStream();
+            _companiesStream = ref.read(companyRepositoryProvider).getCompanies();
+            if (uid != null) {
+              _applicationsStream = jobRepo.getCandidateApplications(uid);
+            }
+          });
+          await Future.delayed(const Duration(milliseconds: 300));
+        },
+        child: CustomScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
           // Minimalist Header
           SliverAppBar(
             backgroundColor: backgroundColor,
@@ -324,6 +333,21 @@ class _HomeTabState extends ConsumerState<HomeTab>
               ),
             ),
 
+          // TalentBay Premium Promotional Banner (Shown ONLY to free / non-paid users)
+          if (candidate == null || !candidate.hasActivePaidPremium)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.only(
+                  left: 24,
+                  right: 24,
+                  bottom: 24,
+                ),
+                child: PremiumVideoBanner(
+                  onWatchVideo: () => PremiumVideoPlayerDialog.show(context),
+                ),
+              ),
+            ),
+
           // Category Chips
           SliverToBoxAdapter(
             child: Container(
@@ -385,10 +409,15 @@ class _HomeTabState extends ConsumerState<HomeTab>
           ),
 
           // Job List with Minimal Cards
-          StreamBuilder(
-            stream: jobRepo.getJobsStream(),
+          StreamBuilder<List<JobModel>>(
+            stream: _jobsStream,
             builder: (context, jobSnapshot) {
-              if (jobSnapshot.connectionState == ConnectionState.waiting) {
+              if (jobSnapshot.hasError && !jobSnapshot.hasData) {
+                return SliverToBoxAdapter(
+                  child: _buildErrorState('Error loading jobs. Please check your network and retry.'),
+                );
+              }
+              if (jobSnapshot.connectionState == ConnectionState.waiting && !jobSnapshot.hasData) {
                 return SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.all(24),
@@ -396,19 +425,12 @@ class _HomeTabState extends ConsumerState<HomeTab>
                   ),
                 );
               }
-              if (jobSnapshot.hasError) {
-                return SliverToBoxAdapter(
-                  child: _buildErrorState('Error loading jobs'),
-                );
-              }
 
               final jobs = jobSnapshot.data ?? [];
 
               // Nested StreamBuilder to get applications for filtering
-              return StreamBuilder(
-                stream: uid != null
-                    ? jobRepo.getCandidateApplications(uid)
-                    : Stream.value([]),
+              return StreamBuilder<List<JobApplicationModel>>(
+                stream: activeAppStream,
                 builder: (context, appSnapshot) {
                   // We don't show loading here, just use empty list if loading/error to not block UI
                   final applications = appSnapshot.data ?? [];
@@ -523,19 +545,27 @@ class _HomeTabState extends ConsumerState<HomeTab>
                     return matchesProfile || matchesSearch;
                   }).toList();
 
-                  if (filteredJobs.isEmpty) {
+                  final candidatePool = filteredJobs.isNotEmpty
+                      ? filteredJobs
+                      : (_selectedCategory == 'All'
+                          ? jobs
+                              .where((j) => !excludedJobIds.contains(j.jobId))
+                              .toList()
+                          : <JobModel>[]);
+
+                  if (candidatePool.isEmpty) {
                     final bool hasAnyActiveJobs = jobs.isNotEmpty;
                     return SliverToBoxAdapter(
                       child: _buildEmptyState(
                         title: hasAnyActiveJobs ? 'No matching jobs found' : 'No jobs available',
                         subtitle: hasAnyActiveJobs 
-                            ? 'No jobs match your current profile. Tap "VIEW ALL" to explore all available opportunities.'
+                            ? 'No jobs match your current filter. Tap "VIEW ALL" to explore all available opportunities.'
                             : 'Check back later for new opportunities',
                       ),
                     );
                   }
 
-                  final displayJobs = filteredJobs.take(5).toList();
+                  final displayJobs = candidatePool.take(5).toList();
 
                   return SliverList(
                     delegate: SliverChildBuilderDelegate((context, index) {
@@ -699,7 +729,8 @@ class _HomeTabState extends ConsumerState<HomeTab>
           const SliverPadding(padding: EdgeInsets.only(bottom: 100)),
         ],
       ),
-    );
+    ),
+  );
   }
 
   Widget _buildMinimalStatsGrid(
@@ -954,17 +985,28 @@ class _HomeTabState extends ConsumerState<HomeTab>
           children: [
             Icon(
               Icons.error_outline_rounded,
-              size: 64,
+              size: 48,
               color: Colors.grey.shade400,
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             Text(
               message,
+              textAlign: TextAlign.center,
               style: TextStyle(
-                fontSize: 16,
+                fontSize: 14,
                 color: Colors.grey.shade600,
                 fontWeight: FontWeight.w500,
               ),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: () {
+                setState(() {
+                  _jobsStream = ref.read(jobRepositoryProvider).getJobsStream();
+                });
+              },
+              icon: const Icon(Icons.refresh, size: 16),
+              label: const Text('Retry'),
             ),
           ],
         ),

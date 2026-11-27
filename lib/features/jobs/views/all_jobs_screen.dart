@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../candidate/controllers/candidate_controller.dart';
 import '../models/job_model.dart';
+import '../models/job_application_model.dart';
 import '../repositories/job_repository.dart';
 import '../../home/views/widgets/job_card.dart';
 import 'job_details_screen.dart';
@@ -17,10 +18,14 @@ class AllJobsScreen extends ConsumerStatefulWidget {
 
 class _AllJobsScreenState extends ConsumerState<AllJobsScreen> {
   List<String> _recentSearches = [];
+  Stream<List<JobModel>>? _jobsStream;
+  Stream<List<JobApplicationModel>>? _applicationsStream;
+  String? _cachedApplicationsUid;
 
   @override
   void initState() {
     super.initState();
+    _jobsStream = ref.read(jobRepositoryProvider).getJobsStream();
     _loadSearchHistory();
   }
 
@@ -50,6 +55,13 @@ class _AllJobsScreenState extends ConsumerState<AllJobsScreen> {
     final textColor = isDark ? Colors.white : Colors.black;
     final backgroundColor = isDark ? Colors.black : Colors.white;
 
+    _jobsStream ??= jobRepo.getJobsStream();
+    if (uid != null && (_applicationsStream == null || _cachedApplicationsUid != uid)) {
+      _cachedApplicationsUid = uid;
+      _applicationsStream = jobRepo.getCandidateApplications(uid);
+    }
+    final activeAppStream = _applicationsStream ?? Stream.value(<JobApplicationModel>[]);
+
     return Scaffold(
       backgroundColor: backgroundColor,
       appBar: AppBar(
@@ -68,19 +80,38 @@ class _AllJobsScreenState extends ConsumerState<AllJobsScreen> {
         ),
       ),
       body: StreamBuilder<List<JobModel>>(
-        stream: jobRepo.getJobsStream(),
+        stream: _jobsStream,
         builder: (context, jobSnapshot) {
-          if (jobSnapshot.connectionState == ConnectionState.waiting) {
-            return const Center(child: CircularProgressIndicator(color: Colors.black));
+          if (jobSnapshot.hasError && !jobSnapshot.hasData) {
+            return Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.error_outline_rounded, size: 48, color: Colors.grey),
+                  const SizedBox(height: 12),
+                  const Text('Error loading jobs. Please check network and retry.'),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      setState(() {
+                        _jobsStream = ref.read(jobRepositoryProvider).getJobsStream();
+                      });
+                    },
+                    icon: const Icon(Icons.refresh, size: 16),
+                    label: const Text('Retry'),
+                  ),
+                ],
+              ),
+            );
           }
-          if (jobSnapshot.hasError) {
-            return const Center(child: Text('Error loading jobs'));
+          if (jobSnapshot.connectionState == ConnectionState.waiting && !jobSnapshot.hasData) {
+            return const Center(child: CircularProgressIndicator(color: Colors.black));
           }
 
           final jobs = jobSnapshot.data ?? [];
 
-          return StreamBuilder(
-            stream: uid != null ? jobRepo.getCandidateApplications(uid) : Stream.value([]),
+          return StreamBuilder<List<JobApplicationModel>>(
+            stream: activeAppStream,
             builder: (context, appSnapshot) {
               final applications = appSnapshot.data ?? [];
 

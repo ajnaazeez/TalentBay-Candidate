@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:developer' as developer;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
@@ -23,21 +24,51 @@ class AdBannerWidget extends StatefulWidget {
         : _androidProdAdUnitId;
   }
 
+  /// Helper to decode AdMob numeric error codes into actionable diagnostic messages.
+  static String describeAdError(int code) {
+    switch (code) {
+      case 0:
+        return 'ERROR_CODE_INTERNAL_ERROR (Code 0): Google Play Services or AdMob SDK internal issue.';
+      case 1:
+        return 'ERROR_CODE_INVALID_REQUEST (Code 1): Invalid ad request. Check Ad Unit ID or account status.';
+      case 2:
+        return 'ERROR_CODE_NETWORK_ERROR (Code 2): Network connection failure.';
+      case 3:
+        return 'ERROR_CODE_NO_FILL (Code 3): No ad inventory available or ad serving restriction on account/unit.';
+      default:
+        return 'AdMob error code $code.';
+    }
+  }
+
   @override
   State<AdBannerWidget> createState() => _AdBannerWidgetState();
 }
 
-class _AdBannerWidgetState extends State<AdBannerWidget> {
+class _AdBannerWidgetState extends State<AdBannerWidget> with WidgetsBindingObserver {
   BannerAd? _bannerAd;
   bool _isAdLoaded = false;
   Timer? _retryTimer;
   int _retryAttempts = 0;
-  static const int _maxRetries = 3;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadBannerAd();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      developer.log(
+        '[AdBannerWidget] App resumed. Checking ad status (loaded: $_isAdLoaded)',
+        name: 'AdBannerWidget',
+      );
+      if (!_isAdLoaded || _bannerAd == null) {
+        _retryAttempts = 0;
+        _loadBannerAd();
+      }
+    }
   }
 
   void _loadBannerAd() {
@@ -46,7 +77,9 @@ class _AdBannerWidgetState extends State<AdBannerWidget> {
     _bannerAd = null;
 
     final currentAdUnitId = AdBannerWidget.adUnitId;
-    debugPrint('[AdBannerWidget] Requesting banner ad with unit ID: $currentAdUnitId');
+    final reqMsg = '[AdBannerWidget] Requesting banner ad with unit ID: $currentAdUnitId (Attempt: ${_retryAttempts + 1})';
+    developer.log(reqMsg, name: 'AdBannerWidget');
+    debugPrint(reqMsg);
 
     _bannerAd = BannerAd(
       adUnitId: currentAdUnitId,
@@ -54,7 +87,9 @@ class _AdBannerWidgetState extends State<AdBannerWidget> {
       request: const AdRequest(),
       listener: BannerAdListener(
         onAdLoaded: (ad) {
-          debugPrint('[AdBannerWidget] Ad loaded successfully. ResponseInfo: ${ad.responseInfo}');
+          final successMsg = '[AdBannerWidget] Ad loaded successfully. ResponseInfo: ${ad.responseInfo}';
+          developer.log(successMsg, name: 'AdBannerWidget');
+          debugPrint(successMsg);
           if (mounted) {
             setState(() {
               _isAdLoaded = true;
@@ -63,11 +98,13 @@ class _AdBannerWidgetState extends State<AdBannerWidget> {
           }
         },
         onAdFailedToLoad: (ad, error) {
-          debugPrint(
-            '[AdBannerWidget] Ad failed to load: '
-            'code=${error.code}, domain=${error.domain}, message="${error.message}", '
-            'responseInfo=${error.responseInfo}',
-          );
+          final diag = AdBannerWidget.describeAdError(error.code);
+          final failMsg =
+              '[AdBannerWidget] Ad failed to load: code=${error.code} ($diag), '
+              'domain=${error.domain}, message="${error.message}", '
+              'responseInfo=${error.responseInfo}';
+          developer.log(failMsg, name: 'AdBannerWidget');
+          debugPrint(failMsg);
           ad.dispose();
           if (mounted) {
             setState(() {
@@ -75,17 +112,19 @@ class _AdBannerWidgetState extends State<AdBannerWidget> {
               _bannerAd = null;
             });
 
-            if (_retryAttempts < _maxRetries) {
-              _retryAttempts++;
-              final delaySeconds = 15 * _retryAttempts;
-              debugPrint('[AdBannerWidget] Scheduling retry #$_retryAttempts in ${delaySeconds}s');
-              _retryTimer?.cancel();
-              _retryTimer = Timer(Duration(seconds: delaySeconds), () {
-                if (mounted) {
-                  _loadBannerAd();
-                }
-              });
-            }
+            _retryAttempts++;
+            // Exponential backoff capped at 60 seconds (15s, 30s, 45s, 60s max)
+            final delaySeconds = (_retryAttempts * 15).clamp(15, 60);
+            final retryMsg = '[AdBannerWidget] Scheduling retry #$_retryAttempts in ${delaySeconds}s';
+            developer.log(retryMsg, name: 'AdBannerWidget');
+            debugPrint(retryMsg);
+
+            _retryTimer?.cancel();
+            _retryTimer = Timer(Duration(seconds: delaySeconds), () {
+              if (mounted) {
+                _loadBannerAd();
+              }
+            });
           }
         },
       ),
@@ -96,6 +135,7 @@ class _AdBannerWidgetState extends State<AdBannerWidget> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _retryTimer?.cancel();
     _bannerAd?.dispose();
     super.dispose();

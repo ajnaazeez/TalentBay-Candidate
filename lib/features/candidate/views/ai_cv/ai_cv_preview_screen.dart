@@ -202,7 +202,7 @@ class _AiCvPreviewScreenState extends ConsumerState<AiCvPreviewScreen>
                 const Icon(Icons.lock_outline, size: 64, color: AppColors.orangeAccent),
                 const SizedBox(height: 16),
                 Text(
-                  'Subscription Required',
+                  'Platform Fee Required',
                   style: TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.bold,
@@ -211,7 +211,7 @@ class _AiCvPreviewScreenState extends ConsumerState<AiCvPreviewScreen>
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'An active subscription or free trial is required to preview AI CVs. Upgrade your plan to view and manage your resumes.',
+                  'An active Premium subscription is required to preview AI CVs. Upgrade to Premium to view and manage your resumes.',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontSize: 14,
@@ -314,8 +314,8 @@ class _AiCvPreviewScreenState extends ConsumerState<AiCvPreviewScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 7-Day Free Trial Notice Banner
-          if (candidate != null && !candidate.hasActivePaidPremium && candidate.isTrialActive) ...[
+          // Watermark Notice Banner for Non-Paid Candidates
+          if (candidate != null && !candidate.hasActivePaidPremium) ...[
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: BoxDecoration(
@@ -329,7 +329,7 @@ class _AiCvPreviewScreenState extends ConsumerState<AiCvPreviewScreen>
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      '7-Day Trial Preview: TalentBay watermark is active on PDF exports. Upgrade to Premium to export, download, or save clean PDFs.',
+                      'TalentBay watermark is active on PDF exports. Upgrade to Premium to export, download, or save clean PDFs.',
                       style: TextStyle(
                         fontSize: 12,
                         color: isDark ? AppColors.textMainDark : AppColors.textMainLight,

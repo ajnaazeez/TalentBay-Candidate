@@ -100,6 +100,10 @@ class CandidateRepository {
       data.remove('latestCommittedGuidanceSeq');
       data.remove('subscriptionPlanId');
       data.remove('appleSubscriptionId');
+      data.remove('weeklyApplicationsCount');
+      data.remove('weeklyApplicationsWindowStart');
+      data.remove('weeklyApplicationsResetAt');
+      data.remove('lastApplicationAt');
 
       await _firestore
           .collection('candidates')

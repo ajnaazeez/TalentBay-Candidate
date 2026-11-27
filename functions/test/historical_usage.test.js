@@ -254,7 +254,7 @@ describe("Historical AI Usage Audit & Migration Verification", () => {
     assert.equal(audit.proposedUsageCount, 3);
     assert.equal(audit.remainingAttempts, 0);
     assert.equal(audit.isExhausted, true);
-    assert.equal(audit.accessDecision, "BLOCK_QUOTA_EXHAUSTED");
+    assert.equal(audit.accessDecision, "UNAUTHORIZED");
   });
 
   test("2. Scenario 2: Historical Career Readiness 3 times -> Blocked (0 remaining)", async () => {
@@ -273,7 +273,7 @@ describe("Historical AI Usage Audit & Migration Verification", () => {
     assert.equal(audit.proposedUsageCount, 3);
     assert.equal(audit.remainingAttempts, 0);
     assert.equal(audit.isExhausted, true);
-    assert.equal(audit.accessDecision, "BLOCK_QUOTA_EXHAUSTED");
+    assert.equal(audit.accessDecision, "UNAUTHORIZED");
   });
 
   test("3. Scenario 3: Assessment 2 + Career Readiness 1 -> Blocked (0 remaining, 3/3 reached)", async () => {
@@ -290,10 +290,10 @@ describe("Historical AI Usage Audit & Migration Verification", () => {
     assert.equal(audit.proposedUsageCount, 3);
     assert.equal(audit.remainingAttempts, 0);
     assert.equal(audit.isExhausted, true);
-    assert.equal(audit.accessDecision, "BLOCK_QUOTA_EXHAUSTED");
+    assert.equal(audit.accessDecision, "UNAUTHORIZED");
   });
 
-  test("4. Scenario 4: Assessment 2 + Career Readiness 0 -> Allowed (1 remaining)", async () => {
+  test("4. Scenario 4: Assessment 2 + Career Readiness 0 -> Blocked without subscription", async () => {
     const uid = "user_assess2_career0";
     createCandidate(uid);
     addAssessmentResult(uid, "res_1", "Python", "Easy");
@@ -304,12 +304,12 @@ describe("Historical AI Usage Audit & Migration Verification", () => {
     assert.equal(audit.careerReadinessCount, 0);
     assert.equal(audit.combinedHistoricalCount, 2);
     assert.equal(audit.proposedUsageCount, 2);
-    assert.equal(audit.remainingAttempts, 1);
-    assert.equal(audit.isExhausted, false);
-    assert.equal(audit.accessDecision, "ALLOW_TRIAL");
+    assert.equal(audit.remainingAttempts, 0);
+    assert.equal(audit.isExhausted, true);
+    assert.equal(audit.accessDecision, "UNAUTHORIZED");
   });
 
-  test("5. Scenario 5: Assessment 1 + Career Readiness 1 -> Allowed (1 remaining)", async () => {
+  test("5. Scenario 5: Assessment 1 + Career Readiness 1 -> Blocked without subscription", async () => {
     const uid = "user_assess1_career1";
     createCandidate(uid);
     addAssessmentResult(uid, "res_1", "Go", "Medium");
@@ -320,9 +320,9 @@ describe("Historical AI Usage Audit & Migration Verification", () => {
     assert.equal(audit.careerReadinessCount, 1);
     assert.equal(audit.combinedHistoricalCount, 2);
     assert.equal(audit.proposedUsageCount, 2);
-    assert.equal(audit.remainingAttempts, 1);
-    assert.equal(audit.isExhausted, false);
-    assert.equal(audit.accessDecision, "ALLOW_TRIAL");
+    assert.equal(audit.remainingAttempts, 0);
+    assert.equal(audit.isExhausted, true);
+    assert.equal(audit.accessDecision, "UNAUTHORIZED");
   });
 
   test("6. Scenario 6: Paid subscriber with historical usage 3 -> Unlimited access (trial limit bypassed)", async () => {
@@ -414,14 +414,14 @@ describe("Historical AI Usage Audit & Migration Verification", () => {
     assert.equal(audit.isExhausted, true);
   });
 
-  test("11. Real-time Fallback: Unmigrated candidate calling reserveAiRequest is blocked if historical usage >= 3", async () => {
+  test("11. Real-time Enforcement: Trial candidate calling reserveAiRequest is blocked (Premium Required)", async () => {
     const uid = "user_unmigrated_realtime";
-    createCandidate(uid); // Missing trialAiUsageCount
+    createCandidate(uid); // Trial candidate
     addAssessmentResult(uid, "res_1", "SQL", "Easy");
     addAssessmentResult(uid, "res_2", "NoSQL", "Medium");
-    addGuidanceCache(uid, "latest"); // 2 + 1 = 3 uses!
+    addGuidanceCache(uid, "latest");
 
-    // Attempting to reserve a new assessment attempt:
+    // Attempting to reserve an assessment attempt:
     const reqId = "99999999-9999-4999-8999-999999999999";
     const res = await reserveAiRequest(db, {
       uid,
@@ -429,19 +429,21 @@ describe("Historical AI Usage Audit & Migration Verification", () => {
       feature: "assessment",
     });
 
-    assert.equal(res.action, "QUOTA_EXHAUSTED");
-    assert.equal(res.remainingAttempts, 0);
-    assert.equal(res.isPaid, false);
-
-    // Verify candidate doc received backfilled counter of 3 atomically
-    const candidateDoc = await db.doc(`candidates/${uid}`).get();
-    assert.equal(candidateDoc.data().trialAiUsageCount, 3);
+    assert.equal(res.action, "UNAUTHORIZED");
+    assert.match(res.message, /Premium Required/);
   });
 
-  test("12. Real-time Fallback: Unmigrated candidate with 1 use is allowed with 1 fewer remaining", async () => {
-    const uid = "user_unmigrated_allow";
-    createCandidate(uid); // Missing trialAiUsageCount
-    addAssessmentResult(uid, "res_1", "TypeScript", "Medium"); // 1 historical use
+  test("12. Real-time Enforcement: Paid subscriber calling reserveAiRequest receives full access (PROCEED_PAID)", async () => {
+    const uid = "user_paid_realtime";
+    createCandidate(uid);
+    // Give active paid subscription
+    db.storage.set(`candidates/${uid}`, {
+      ...db.storage.get(`candidates/${uid}`),
+      isPremium: true,
+      subscriptionPlanId: "premium_monthly",
+      subscriptionStatus: "active",
+      subscriptionExpiryDate: new Date(Date.now() + 30 * 86400000).toISOString(),
+    });
 
     const reqId = "88888888-8888-4888-8888-888888888888";
     const res = await reserveAiRequest(db, {
@@ -450,14 +452,9 @@ describe("Historical AI Usage Audit & Migration Verification", () => {
       feature: "assessment",
     });
 
-    assert.equal(res.action, "PROCEED_TRIAL");
-    // 1 historical used + 1 reserved now = 2 in use -> 1 attempt remaining
-    assert.equal(res.remainingAttempts, 1);
-    assert.equal(res.isPaid, false);
-
-    // Verify candidate doc received backfilled counter of 1 atomically
-    const candidateDoc = await db.doc(`candidates/${uid}`).get();
-    assert.equal(candidateDoc.data().trialAiUsageCount, 1);
+    assert.equal(res.action, "PROCEED_PAID");
+    assert.equal(res.isPaid, true);
+    assert.equal(res.remainingAttempts, 999);
   });
 });
 

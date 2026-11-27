@@ -10,6 +10,7 @@ import '../models/assessment_model.dart';
 import '../repositories/assessment_repository.dart';
 import '../services/assessment_service.dart';
 import 'assessment_screen.dart';
+import 'widgets/assessment_disclaimer_widget.dart';
 import '../../candidate/controllers/candidate_controller.dart';
 import '../../jobs/models/job_model.dart';
 import '../../payment/views/subscription_prompt_dialog.dart';
@@ -106,14 +107,20 @@ class _CareerReadinessScreenState
   }) async {
     if (_isLoadingAi) return;
 
-    // Check client-side memory cache first for instant 0ms load
+    // Check client entitlement
     final user = ref.read(candidateControllerProvider).value;
-    if (forceRefresh && (user?.hasExhaustedTrialAiQuota ?? false)) {
+    if (user == null || !user.hasAssessmentAndCareerReadinessAccess) {
+      setState(() {
+        _isLoadingAi = false;
+        _aiError =
+            'Premium Required. AI Career Readiness guidance requires an active Premium subscription.';
+        _aiErrorCode = 'permission-denied';
+      });
       SubscriptionPromptDialog.show(
         context,
-        customTitle: 'Trial Limit Reached',
+        customTitle: 'Premium Required',
         customMessage:
-            'All 3 shared trial AI attempts have been used. Upgrade to Premium for unlimited assessments and career roadmaps.',
+            'AI Career Readiness guidance requires an active Premium subscription. Upgrade to Premium for full access to tailored roadmaps.',
       );
       return;
     }
@@ -195,46 +202,29 @@ class _CareerReadinessScreenState
         errorMessage = e.message ?? errorMessage;
       } else {
         final errStr = e.toString().toLowerCase();
-        if (errStr.contains('resource-exhausted') || errStr.contains('quota')) {
-          errorCode = 'resource-exhausted';
-          errorMessage = 'You have used all 3 trial AI attempts. Upgrade to Premium for unlimited access.';
-        } else if (errStr.contains('permission-denied') || errStr.contains('unauthorized')) {
+        if (errStr.contains('permission-denied') || errStr.contains('unauthorized') || errStr.contains('premium')) {
           errorCode = 'permission-denied';
-          errorMessage = 'An active subscription or free trial is required for AI career readiness guidance.';
+          errorMessage = 'Premium Required. AI Career Readiness guidance requires an active Premium subscription.';
         } else if (errStr.contains('unavailable') || errStr.contains('currently being generated')) {
           errorCode = 'unavailable';
           errorMessage = 'Career readiness guidance is currently being generated. Please retry shortly.';
         }
       }
 
-      // 1. Quota Exhausted: Show upgrade prompt, NEVER show local fallback guidance
-      if (errorCode == 'resource-exhausted') {
+      // 1. Permission Denied / Premium Required: Show upgrade prompt
+      if (errorCode == 'permission-denied' || errorCode == 'resource-exhausted') {
         setState(() {
           _aiGuidance = null;
           _isLoadingAi = false;
           _aiErrorCode = errorCode;
-          _aiError = 'You have used all 3 trial AI attempts. Upgrade to Premium for unlimited access.';
+          _aiError = errorMessage.isNotEmpty
+              ? errorMessage
+              : 'Premium Required. AI Career Readiness guidance requires an active Premium subscription.';
         });
         SubscriptionPromptDialog.show(
           context,
-          customTitle: 'Trial Limit Reached',
-          customMessage: 'You have used all 3 trial AI attempts. Upgrade to Premium for unlimited assessments and career roadmaps.',
-        );
-        return;
-      }
-
-      // 2. Permission Denied: Show subscription prompt, NEVER show local fallback guidance
-      if (errorCode == 'permission-denied') {
-        setState(() {
-          _aiGuidance = null;
-          _isLoadingAi = false;
-          _aiErrorCode = errorCode;
-          _aiError = 'An active subscription or free trial is required for AI career readiness guidance.';
-        });
-        SubscriptionPromptDialog.show(
-          context,
-          customTitle: 'Subscription Required',
-          customMessage: 'An active subscription or free trial is required to generate tailored career roadmaps.',
+          customTitle: 'Premium Required',
+          customMessage: _aiError,
         );
         return;
       }
@@ -767,8 +757,9 @@ class _CareerReadinessScreenState
             return !skillScores.keys.any((k) => k.trim().toLowerCase() == normalizedKey);
           }).toList();
 
-          // Auto-trigger AI guidance fetch if guidance is null, not loading, and job details (if any) are finished loading
-          if (_aiGuidance == null && !_isLoadingAi && _aiError == null && skillScores.isNotEmpty && !_isLoadingJob) {
+          // Auto-trigger AI guidance fetch if guidance is null, not loading, and candidate has premium access
+          final hasAccess = candidate?.hasAssessmentAndCareerReadinessAccess ?? false;
+          if (hasAccess && _aiGuidance == null && !_isLoadingAi && _aiError == null && skillScores.isNotEmpty && !_isLoadingJob) {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               _fetchAiGuidance(skillScores);
             });
@@ -780,55 +771,67 @@ class _CareerReadinessScreenState
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (candidate != null && candidate.isTrialActive && !candidate.hasActivePaidPremium) ...[
+                if (candidate != null && !candidate.hasAssessmentAndCareerReadinessAccess) ...[
                   Container(
                     margin: const EdgeInsets.only(bottom: 14),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
-                      color: AppColors.primaryBrand.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(10),
+                      color: AppColors.primaryBrand.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(12),
                       border: Border.all(
-                        color: AppColors.primaryBrand.withValues(alpha: 0.35),
+                        color: AppColors.primaryBrand.withValues(alpha: 0.3),
                       ),
                     ),
-                    child: Row(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Icon(
-                          Icons.auto_awesome,
-                          size: 16,
-                          color: AppColors.primaryBrand,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            candidate.remainingTrialAiAttempts > 0
-                                ? '${candidate.remainingTrialAiAttempts} uses remaining (Trial AI Features)'
-                                : 'Trial AI feature limit reached',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.lock_outline_rounded,
+                              size: 18,
                               color: AppColors.primaryBrand,
                             ),
-                          ),
-                        ),
-                        if (candidate.remainingTrialAiAttempts == 0)
-                          GestureDetector(
-                            onTap: () => SubscriptionPromptDialog.show(
-                              context,
-                              customTitle: 'Trial Limit Reached',
-                              customMessage:
-                                  'All 3 shared trial AI attempts have been used. Upgrade to Premium for unlimited assessments and career roadmaps.',
-                            ),
-                            child: const Text(
-                              'UPGRADE',
+                            const SizedBox(width: 8),
+                            const Text(
+                              'PREMIUM REQUIRED',
                               style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                                decoration: TextDecoration.underline,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w900,
                                 color: AppColors.primaryBrand,
+                                letterSpacing: 0.5,
                               ),
                             ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'AI-powered personalized career roadmaps and readiness guidance require an active Premium subscription.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: subTextColor,
+                            height: 1.4,
                           ),
+                        ),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton.icon(
+                            onPressed: () => SubscriptionPromptDialog.show(
+                              context,
+                              customTitle: 'Premium Required',
+                              customMessage:
+                                  'AI Career Readiness guidance requires an active Premium subscription. Upgrade to Premium for full access to tailored roadmaps.',
+                            ),
+                            icon: const Icon(Icons.star, size: 16),
+                            label: const Text('UPGRADE TO PREMIUM'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppColors.primaryBrand,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -1550,7 +1553,7 @@ class _CareerReadinessScreenState
                   ElevatedButton.icon(
                     onPressed: () => SubscriptionPromptDialog.show(
                       context,
-                      customTitle: _aiErrorCode == 'resource-exhausted' ? 'AI Quota Reached' : 'Subscription Required',
+                      customTitle: _aiErrorCode == 'resource-exhausted' ? 'AI Quota Reached' : 'Platform Fee Required',
                       customMessage: _aiError,
                     ),
                     icon: const Icon(Icons.star, size: 16),
@@ -1924,26 +1927,6 @@ class _CareerReadinessScreenState
 
   /// 6. Subtle AI Disclaimer Widget
   Widget _buildSubtleAiDisclaimer({required bool isDark}) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(
-          Icons.info_outline,
-          size: 14,
-          color: isDark ? Colors.grey[500] : Colors.grey[400],
-        ),
-        const SizedBox(width: 6),
-        Expanded(
-          child: Text(
-            'AI guidance is based on your assessment and job requirements. It is intended as guidance and does not guarantee job selection.',
-            style: TextStyle(
-              fontSize: 11,
-              color: isDark ? Colors.grey[500] : Colors.grey[500],
-              height: 1.3,
-            ),
-          ),
-        ),
-      ],
-    );
+    return AssessmentDisclaimerWidget(isDark: isDark);
   }
 }

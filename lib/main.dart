@@ -1,3 +1,4 @@
+import 'dart:developer' as developer;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_app_check/firebase_app_check.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
@@ -39,8 +40,10 @@ void main() async {
 
   try {
     final initStatus = await MobileAds.instance.initialize();
+    developer.log('Google Mobile Ads SDK initialized: ${initStatus.adapterStatuses}', name: 'GoogleMobileAds');
     debugPrint('Google Mobile Ads SDK initialized: ${initStatus.adapterStatuses}');
   } catch (e, st) {
+    developer.log('Google Mobile Ads SDK initialization error: $e', error: e, stackTrace: st, name: 'GoogleMobileAds');
     debugPrint('Google Mobile Ads SDK initialization error: $e\n$st');
   }
 

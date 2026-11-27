@@ -7,7 +7,6 @@ import '../../jobs/models/job_model.dart';
 import '../../jobs/models/job_application_model.dart';
 import 'widgets/job_card.dart';
 import '../../../../core/theme/app_colors.dart';
-import 'package:talentbay_candidate/features/payment/views/subscription_prompt_dialog.dart';
 
 class InvitationsScreen extends ConsumerWidget {
   const InvitationsScreen({super.key});
@@ -187,14 +186,6 @@ class _InvitationCardState extends ConsumerState<_InvitationCard> {
                     Expanded(
                       child: ElevatedButton(
                         onPressed: () async {
-                          final candidate = ref
-                              .read(candidateControllerProvider)
-                              .value;
-                          if (candidate != null && !candidate.isPremium) {
-                            SubscriptionPromptDialog.show(context);
-                            return;
-                          }
-
                           setState(() => _isLoading = true);
                           try {
                             await jobRepo.acceptInvitation(

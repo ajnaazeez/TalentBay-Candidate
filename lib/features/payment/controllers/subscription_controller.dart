@@ -176,12 +176,12 @@ class SubscriptionController extends Notifier<bool> {
               errorMessage = 'Payment request timed out. Please check your internet connection and try again.';
               break;
             case 'unauthenticated':
-              errorMessage = 'Your session has expired. Please log in again to subscribe.';
+              errorMessage = 'Your session has expired. Please log in again to pay platform fee.';
               break;
             case 'failed-precondition':
               errorMessage = (e.message != null && e.message!.isNotEmpty && e.message != 'failed-precondition')
                   ? e.message!
-                  : 'This subscription plan is not eligible for your account.';
+                  : 'This platform fee plan is not eligible for your account.';
               break;
             default:
               errorMessage = (e.message != null && e.message!.isNotEmpty && e.message != e.code.toUpperCase())
@@ -224,7 +224,7 @@ class SubscriptionController extends Notifier<bool> {
       try {
         final String productId = (plan['appleProductId'] as String?)?.trim() ?? '';
         if (productId.isEmpty) {
-          throw Exception('Product ID is missing for this subscription plan.');
+          throw Exception('Product ID is missing for this platform fee plan.');
         }
 
         final bool available = await InAppPurchase.instance.isAvailable();
@@ -355,8 +355,8 @@ class SubscriptionController extends Notifier<bool> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(isIntroOrTrial
-                ? 'Welcome to Premium! Your introductory subscription is active.'
-                : 'Subscription Successful! Premium Renewed.'),
+                ? 'Welcome to Premium! Your introductory platform access is active.'
+                : 'Platform Fee Payment Successful! Premium Renewed.'),
             backgroundColor: Colors.green,
           ),
         );
@@ -365,7 +365,7 @@ class SubscriptionController extends Notifier<bool> {
       final context = _contextRef?.target;
       if (context != null && context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Subscription activation failed: $e')),
+          SnackBar(content: Text('Platform access activation failed: $e')),
         );
       }
     } finally {
@@ -531,7 +531,7 @@ class SubscriptionController extends Notifier<bool> {
         final fallback = checkoutFailed
             ? (checkoutMessage ??
                 'Payment could not be confirmed. If money was deducted, a refund will be issued within 5–7 working days.')
-            : 'We could not confirm this payment with our server. If money was deducted, your subscription will be activated automatically, or a refund will be issued within 5–7 working days. Transaction: $orderId';
+            : 'We could not confirm this payment with our server. If money was deducted, your platform access will be activated automatically, or a refund will be issued within 5–7 working days. Transaction: $orderId';
         ref.read(paymentNoticeProvider.notifier).setNotice(fallback);
         _showPaymentMessage(fallback, isError: true);
       }
@@ -557,7 +557,7 @@ class SubscriptionController extends Notifier<bool> {
       _showPaymentMessage(
         message.isNotEmpty
             ? message
-            : 'Payment confirmed. Your subscription is active.',
+            : 'Payment confirmed. Your platform access is active.',
         context: context,
         isError: false,
       );

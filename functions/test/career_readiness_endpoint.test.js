@@ -190,9 +190,9 @@ describe("Career Readiness Endpoint & Quota Integration Tests (handleGetCareerRe
     db = new MockFirestore();
     db._setDoc(`candidates/${uid}`, {
       isPremium: true,
-      subscriptionPlanId: "free_trial_7d",
+      subscriptionPlanId: "premium_monthly",
       subscriptionStatus: "active",
-      trialExpiryDate: futureTrialDate,
+      subscriptionExpiryDate: futurePaidDate,
       trialAiUsageCount: 0,
       activeReservationIds: [],
       careerGuidanceSeq: 0,
@@ -307,7 +307,7 @@ describe("Career Readiness Endpoint & Quota Integration Tests (handleGetCareerRe
       requestId: uuid1,
       signature: sigA,
     });
-    assert.equal(res.action, "PROCEED_TRIAL");
+    assert.equal(res.action, "PROCEED_PAID");
 
     const commitRes = await commitAiRequest(db, {
       uid,
@@ -319,7 +319,7 @@ describe("Career Readiness Endpoint & Quota Integration Tests (handleGetCareerRe
     });
 
     assert.equal(commitRes.committed, true);
-    assert.equal(db._getDoc(`candidates/${uid}`).data().trialAiUsageCount, 1);
+    assert.equal(db._getDoc(`candidates/${uid}`).data().trialAiUsageCount, 0);
     assert.deepEqual(db._getDoc(`candidates/${uid}`).data().activeReservationIds, []);
 
     const cacheDoc = db._getDoc(`candidates/${uid}/guidance_cache/${sigA}`).data();
@@ -359,8 +359,8 @@ describe("Career Readiness Endpoint & Quota Integration Tests (handleGetCareerRe
     assert.equal(reqDoc.isCacheHit, true);
   });
 
-  // 6. Trial generation quota consumption
-  test("6. Trial career readiness generation consumes one shared attempt and clears reservation slot", async () => {
+  // 6. Paid generation quota isolation
+  test("6. Career readiness generation produces structured guidance for paid candidate", async () => {
     db._updateDoc(`candidates/${uid}`, { trialAiUsageCount: 1 });
 
     let geminiInvoked = false;
@@ -375,7 +375,7 @@ describe("Career Readiness Endpoint & Quota Integration Tests (handleGetCareerRe
     assert.equal(geminiInvoked, true);
     assert.ok(result.overallSummary);
     const candidate = db._getDoc(`candidates/${uid}`).data();
-    assert.equal(candidate.trialAiUsageCount, 2);
+    assert.equal(candidate.trialAiUsageCount, 1); // Untouched for paid candidate
     assert.deepEqual(candidate.activeReservationIds, []);
   });
 
@@ -414,7 +414,7 @@ describe("Career Readiness Endpoint & Quota Integration Tests (handleGetCareerRe
       mockFetch
     );
     assert.equal(invokeCount, 1);
-    assert.equal(db._getDoc(`candidates/${uid}`).data().trialAiUsageCount, 1);
+    assert.equal(db._getDoc(`candidates/${uid}`).data().trialAiUsageCount, 0);
 
     // Second call with same requestId replays
     const res2 = await handleGetCareerReadinessGuidance(
@@ -424,7 +424,7 @@ describe("Career Readiness Endpoint & Quota Integration Tests (handleGetCareerRe
     );
     assert.equal(invokeCount, 1); // No new Gemini call!
     assert.deepEqual(res1, res2);
-    assert.equal(db._getDoc(`candidates/${uid}`).data().trialAiUsageCount, 1); // Still 1!
+    assert.equal(db._getDoc(`candidates/${uid}`).data().trialAiUsageCount, 0); // Still 0!
   });
 
   // 9. Same-signature concurrent request
@@ -482,7 +482,7 @@ describe("Career Readiness Endpoint & Quota Integration Tests (handleGetCareerRe
     );
     assert.ok(resB);
 
-    assert.equal(db._getDoc(`candidates/${uid}`).data().trialAiUsageCount, 2);
+    assert.equal(db._getDoc(`candidates/${uid}`).data().trialAiUsageCount, 0);
   });
 
   // 11. Force refresh bypass
@@ -561,7 +561,7 @@ describe("Career Readiness Endpoint & Quota Integration Tests (handleGetCareerRe
 
     // Committed cleanly to candidate quota and signature cache
     const candidate = db._getDoc(`candidates/${uid}`).data();
-    assert.equal(candidate.trialAiUsageCount, 1);
+    assert.equal(candidate.trialAiUsageCount, 0); // Paid user trial counter untouched
     assert.deepEqual(candidate.activeReservationIds, []);
 
     const reqDoc = db._getDoc(`candidates/${uid}/ai_requests/${uuid1}`).data();
@@ -583,7 +583,7 @@ describe("Career Readiness Endpoint & Quota Integration Tests (handleGetCareerRe
       requestId: uuid1,
       signature: sigA,
     });
-    assert.equal(res.action, "PROCEED_TRIAL");
+    assert.equal(res.action, "PROCEED_PAID");
 
     // Fast-forward request reservation expiry to past
     db._updateDoc(`candidates/${uid}/ai_requests/${uuid1}`, {
@@ -639,81 +639,46 @@ describe("Career Readiness Endpoint & Quota Integration Tests (handleGetCareerRe
     assert.ok(Array.isArray(step.actionItems));
   });
 
-  // 16. Assessment regression: Shared quota 2 Assessments + 1 Career Guidance = 3 total
-  test("16. Assessment regression: 2 assessments + 1 Career Readiness = 3 attempts; next request is rejected", async () => {
-    // Helper to mock assessment questions
-    const mockAssessmentFetch = async () => ({
-      ok: true,
-      status: 200,
-      headers: new Map(),
-      json: async () => ({
-        candidates: [{
-          content: { parts: [{ text: JSON.stringify([{ question: "Q?", options: ["A", "B"], correctAnswerIndex: 0 }]) }] },
-          finishReason: "STOP",
-        }],
-      }),
+  // 16. Free and trial candidates are strictly rejected
+  test("16. Free and trial candidates are strictly rejected from Career Readiness with permission-denied", async () => {
+    // 1. Free candidate
+    const freeUid = "free_user_cr";
+    db._setDoc(`candidates/${freeUid}`, {
+      isPremium: false,
+      subscriptionStatus: "none",
     });
-
     const mockCareerFetch = createMockCareerGeminiFetch();
 
-    // Attempt 1: Assessment 1
-    await handleGenerateAssessmentQuestions(
-      { auth: { uid }, data: { requestId: uuid1, skill: "Flutter" } },
-      db,
-      mockAssessmentFetch
-    );
-    assert.equal(db._getDoc(`candidates/${uid}`).data().trialAiUsageCount, 1);
-
-    // Attempt 2: Assessment 2
-    await handleGenerateAssessmentQuestions(
-      { auth: { uid }, data: { requestId: uuid2, skill: "Dart" } },
-      db,
-      mockAssessmentFetch
-    );
-    assert.equal(db._getDoc(`candidates/${uid}`).data().trialAiUsageCount, 2);
-
-    // Attempt 3: Career Readiness 1
-    await handleGetCareerReadinessGuidance(
-      { auth: { uid }, data: { requestId: uuid3, skillScores: { Flutter: 90 } } },
-      db,
-      mockCareerFetch
-    );
-    assert.equal(db._getDoc(`candidates/${uid}`).data().trialAiUsageCount, 3);
-
-    // Attempt 4: Assessment 3 must be blocked!
-    await assert.rejects(
-      async () => {
-        await handleGenerateAssessmentQuestions(
-          { auth: { uid }, data: { requestId: uuid4, skill: "Python" } },
-          db,
-          mockAssessmentFetch
-        );
-      },
-      (err) => {
-        assert.equal(err.code, "permission-denied");
-        assert.ok(err.message.includes("trial AI attempts"));
-        return true;
-      }
-    );
-
-    // Attempt 5: Career Readiness 2 must also be blocked!
     await assert.rejects(
       async () => {
         await handleGetCareerReadinessGuidance(
-          { auth: { uid }, data: { requestId: uuid4, skillScores: { Python: 70 } } },
+          { auth: { uid: freeUid }, data: { requestId: uuid1, skillScores: { Flutter: 90 } } },
           db,
           mockCareerFetch
         );
       },
-      (err) => {
-        assert.equal(err.code, "resource-exhausted");
-        assert.ok(err.message.includes("trial AI attempts have been used"));
-        return true;
-      }
+      (err) => err.code === "permission-denied"
     );
 
-    // Total quota remains exactly 3
-    assert.equal(db._getDoc(`candidates/${uid}`).data().trialAiUsageCount, 3);
+    // 2. Trial candidate
+    const trialUid = "trial_user_cr";
+    db._setDoc(`candidates/${trialUid}`, {
+      isPremium: true,
+      subscriptionPlanId: "free_trial_7d",
+      subscriptionStatus: "trial",
+      trialExpiryDate: futureTrialDate,
+    });
+
+    await assert.rejects(
+      async () => {
+        await handleGetCareerReadinessGuidance(
+          { auth: { uid: trialUid }, data: { requestId: uuid2, skillScores: { Flutter: 90 } } },
+          db,
+          mockCareerFetch
+        );
+      },
+      (err) => err.code === "permission-denied"
+    );
   });
 });
 

@@ -1,6 +1,8 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../core/theme/theme_provider.dart';
@@ -73,7 +75,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             sliver: SliverList(
               delegate: SliverChildListDelegate([
                 // Premium Section
-                if (candidate != null && candidate.isPremium) ...[
+                if (candidate != null && candidate.hasActivePaidPremium) ...[
                   _buildSectionCard(
                     context,
                     isDark,
@@ -136,25 +138,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       _buildActionTile(
                         context,
                         isDark,
-                        title: 'View Subscription Plans',
-                        subtitle: candidate.isTrialActive
-                            ? 'Explore paid plans available after your 7-day trial'
-                            : 'Explore available premium membership plans',
+                        title: 'View Platform Fee Plans',
+                        subtitle: 'Explore available premium platform fee plans',
                         icon: Icons.card_membership_outlined,
                         iconColor: AppColors.primaryBrand,
                         onTap: () => SubscriptionPromptDialog.show(context),
                       ),
-                      if (candidate.subscriptionStatus != 'cancelled' &&
-                          (candidate.subscriptionExpiryDate == null ||
-                              DateTime.now().isBefore(
-                                candidate.subscriptionExpiryDate!,
-                              )))
+                      if (candidate.hasActivePaidPremium &&
+                          candidate.subscriptionStatus != 'cancelled' &&
+                          candidate.subscriptionExpiryDate != null &&
+                          DateTime.now().isBefore(
+                            candidate.subscriptionExpiryDate!,
+                          ))
                         _buildActionTile(
                           context,
                           isDark,
-                          title: 'Cancel Subscription',
+                          title: 'Cancel Platform Plan',
                           subtitle:
-                              'Cancel your premium membership at any time',
+                              'Cancel your premium plan at any time',
                           icon: Icons.cancel_outlined,
                           iconColor: Colors.red,
                           onTap: () =>
@@ -174,12 +175,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       _buildActionTile(
                         context,
                         isDark,
-                        title: candidate.hasUsedTrial
-                            ? 'Upgrade to Premium'
-                            : 'View Subscription Plans',
-                        subtitle: candidate.hasUsedTrial
-                            ? 'Your free trial has expired. Subscribe to keep full access'
-                            : 'Explore premium plans and features',
+                        title: 'Upgrade to Premium',
+                        subtitle: 'Explore platform fee plans and unlock all premium features',
                         icon: Icons.card_membership_outlined,
                         iconColor: AppColors.primaryBrand,
                         onTap: () => SubscriptionPromptDialog.show(context),
@@ -343,6 +340,26 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       icon: Icons.privacy_tip_outlined,
                       iconColor: const Color(0xFF8B5CF6),
                       onTap: () => _launchPrivacyPolicy(),
+                    ),
+                    const SizedBox(height: 8),
+                    _buildActionTile(
+                      context,
+                      isDark,
+                      title: 'Account Deletion Info',
+                      subtitle: 'How to delete your account & data',
+                      icon: Icons.delete_outline,
+                      iconColor: const Color(0xFFEF4444),
+                      onTap: () => _launchAccountDeletion(),
+                    ),
+                    const SizedBox(height: 8),
+                    _buildActionTile(
+                      context,
+                      isDark,
+                      title: 'Data Deletion Request',
+                      subtitle: 'Request deletion of specific data',
+                      icon: Icons.manage_accounts_outlined,
+                      iconColor: const Color(0xFFF59E0B),
+                      onTap: () => _launchDataDeletion(),
                     ),
                   ],
                 ),
@@ -548,7 +565,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         surfaceTintColor: Colors.transparent,
         shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
         title: const Text(
-          'CANCEL SUBSCRIPTION',
+          'CANCEL PLATFORM PLAN',
           style: TextStyle(
             fontSize: 16,
             fontWeight: FontWeight.bold,
@@ -557,7 +574,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
         ),
         content: Text(
-          'Are you sure you want to cancel your premium subscription? You will still be able to access premium features until your current billing period ends.',
+          'Are you sure you want to cancel your premium platform plan? You will still be able to access premium features until your current billing period ends.',
           style: TextStyle(
             color: theme.colorScheme.onSurface.withOpacity(0.87),
           ),
@@ -584,7 +601,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: const Text(
-                        'Subscription cancelled successfully',
+                        'Platform plan cancelled successfully',
                       ),
                       backgroundColor: theme.colorScheme.onSurface,
                     ),
@@ -594,7 +611,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
-                      content: Text('Error cancelling subscription: $e'),
+                      content: Text('Error cancelling platform plan: $e'),
                       backgroundColor: Colors.red,
                     ),
                   );
@@ -849,6 +866,50 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Could not launch privacy policy')),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Error: $e')));
+      }
+    }
+  }
+
+  Future<void> _launchAccountDeletion() async {
+    final Uri uri = Uri.parse(
+      'https://www.waqtixllp.com/account-deletion',
+    );
+
+    try {
+      if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Could not launch account deletion page')),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Error: $e')));
+      }
+    }
+  }
+
+  Future<void> _launchDataDeletion() async {
+    final Uri uri = Uri.parse(
+      'https://www.waqtixllp.com/data-deletion',
+    );
+
+    try {
+      if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Could not launch data deletion page')),
           );
         }
       }

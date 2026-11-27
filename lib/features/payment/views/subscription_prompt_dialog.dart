@@ -61,18 +61,9 @@ class SubscriptionPromptDialog extends ConsumerWidget {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
-    final isTrialActive = user?.isTrialActive ?? false;
-    final isTrialExpired = hasUsedTrial && (user?.isPremium != true);
-    final titleText = customTitle ?? (isTrialActive
-        ? 'FREE 7-DAY TRIAL ACTIVE'
-        : (isTrialExpired
-            ? 'YOUR 7-DAY FREE TRIAL HAS EXPIRED'
-            : 'PREMIUM MEMBER'));
-    final subtitleText = customMessage ?? (isTrialActive
-        ? 'You have an active free 7-day trial. Paid subscription options below are available when your trial ends.'
-        : (isTrialExpired
-            ? 'Subscribe to keep full access to skill assessments, AI guidance, and recruiter messaging.'
-            : 'Full access to all features. Cancel anytime.'));
+    final titleText = customTitle ?? 'PREMIUM SUBSCRIPTION REQUIRED';
+    final subtitleText = customMessage ??
+        'Upgrade to Premium for full access to Skill Assessments, Career Readiness, and clean CV downloads.';
 
     String getDisplayPrice(Map<String, dynamic> plan) {
       if (Platform.isAndroid) {
@@ -190,46 +181,6 @@ class SubscriptionPromptDialog extends ConsumerWidget {
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 24),
-                  if (isTrialActive) ...[
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: isDark
-                            ? Colors.amber.withOpacity(0.12)
-                            : const Color(0xFFFFFBEB),
-                        border: Border.all(
-                          color: Colors.amber.shade700,
-                          width: 1,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.verified,
-                            color: Colors.amber.shade700,
-                            size: 20,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              user?.trialExpiryDate != null
-                                  ? 'Your free trial is active until ${user!.trialExpiryDate!.day}/${user.trialExpiryDate!.month}/${user.trialExpiryDate!.year}. Viewing these plans will not charge you or end your free trial.'
-                                  : 'Your 7-day free trial is currently active. Viewing these plans will not charge you or end your free trial.',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: isDark
-                                    ? Colors.amber.shade200
-                                    : Colors.amber.shade900,
-                                height: 1.3,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                  ],
                   if (paymentNotice != null && paymentNotice.isNotEmpty) ...[
                     Container(
                       padding: const EdgeInsets.all(12),
@@ -241,6 +192,7 @@ class SubscriptionPromptDialog extends ConsumerWidget {
                     ),
                     const SizedBox(height: 16),
                   ],
+                  _buildBenefitRow(context, '78% Higher Chance of Getting Hired'),
                   _buildBenefitRow(context, 'Applying for the job'),
                   _buildBenefitRow(context, 'Chat with this recruiter'),
                   _buildBenefitRow(context, 'Score this assessment'),
@@ -273,7 +225,7 @@ class SubscriptionPromptDialog extends ConsumerWidget {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Platform Subscription Fee',
+                                'Platform Fee',
                                 style: TextStyle(
                                   fontSize: 13,
                                   fontWeight: FontWeight.bold,
@@ -299,12 +251,11 @@ class SubscriptionPromptDialog extends ConsumerWidget {
 
                   // Plans
                   ...plansToShow.map((plan) {
-                    final isTrialUsed = plan['id'] == '7_days_trial' && hasUsedTrial;
                     return _buildPlanCard(
                       context,
                       plan,
                       isLoading,
-                      isTrialUsed,
+                      false,
                       getDisplayPrice(plan),
                       getPlanTitle(plan),
                       () {
@@ -403,9 +354,11 @@ class SubscriptionPromptDialog extends ConsumerWidget {
             size: 20,
           ),
           const SizedBox(width: 12),
-          Text(
-            text,
-            style: TextStyle(fontSize: 14, color: theme.colorScheme.onSurface),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(fontSize: 14, color: theme.colorScheme.onSurface),
+            ),
           ),
         ],
       ),
@@ -436,10 +389,8 @@ class SubscriptionPromptDialog extends ConsumerWidget {
           child: Container(
             decoration: BoxDecoration(
               border: Border.all(
-                color: plan['id'] == '7_days_trial' && !isUsed
-                    ? AppColors.primaryBrand
-                    : theme.colorScheme.onSurface.withOpacity(0.1),
-                width: plan['id'] == '7_days_trial' && !isUsed ? 2 : 1,
+                color: theme.colorScheme.onSurface.withOpacity(0.1),
+                width: 1,
               ),
               color: isDark ? Colors.grey[900] : Colors.white,
             ),

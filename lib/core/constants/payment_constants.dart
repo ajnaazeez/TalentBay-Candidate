@@ -11,7 +11,7 @@ class PaymentConstants {
     'amount': '100', // 1.00
     'displayAmount': '1',
     'durationDays': 7,
-    'description': '7 Days Premium Trial',
+    'description': '7 Days Premium Access Trial',
     'linkId': 'plink_TIz8oHaumAgxDk',
     'offer': 'TRIAL',
     'appleProductId': 'com.talentbay.candidate.subscription.monthly',
@@ -25,7 +25,7 @@ class PaymentConstants {
       'amount': '39900', // 399.00
       'displayAmount': '399',
       'durationDays': 30,
-      'description': 'Monthly Premium Subscription (30 Days)',
+      'description': 'Monthly Premium Platform Fee (30 Days)',
       'linkId': 'plink_TJQRrEidk1jb0c', // 149 -> 199
       'offer': null,
       'appleProductId': 'com.talentbay.candidate.subscription.monthly',
@@ -36,7 +36,7 @@ class PaymentConstants {
       'amount': '59900', // 599.00
       'displayAmount': '599',
       'durationDays': 90,
-      'description': 'Quarterly Premium Subscription (90 Days)',
+      'description': 'Quarterly Premium Platform Fee (90 Days)',
       'linkId': 'plink_TJQSujCLADJB1O', // with 5% offer
       'offer': '5% OFF',
       'appleProductId': 'com.talentbay.candidate.subscription.quarterly',
@@ -47,7 +47,7 @@ class PaymentConstants {
       'amount': '99900', // 999.00
       'displayAmount': '999',
       'durationDays': 180,
-      'description': 'Half-Yearly Premium Subscription (180 Days)',
+      'description': 'Half-Yearly Premium Platform Fee (180 Days)',
       'linkId': 'plink_TJQTRnkjPsKld5', // with 10% offer
       'offer': '10% OFF',
       'appleProductId': 'com.talentbay.candidate.subscription.halfyearly',

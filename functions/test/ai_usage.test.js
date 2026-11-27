@@ -121,12 +121,12 @@ describe("Backend AI Trial Usage Reservation & Quota Lifecycle Unit Tests", () =
 
   beforeEach(() => {
     db = new MockFirestore();
-    // Default candidate in active 7-day trial with 0 attempts used
+    // Default candidate has active paid premium so reservation lifecycle can be tested
     db._setDoc(`candidates/${uid}`, {
       isPremium: true,
-      subscriptionPlanId: "free_trial_7d",
-      subscriptionStatus: "trial",
-      trialExpiryDate: futureTrialDate,
+      subscriptionPlanId: "premium_monthly",
+      subscriptionStatus: "active",
+      subscriptionExpiryDate: futurePaidDate,
       trialAiUsageCount: 0,
       activeReservationIds: [],
     });
@@ -145,19 +145,20 @@ describe("Backend AI Trial Usage Reservation & Quota Lifecycle Unit Tests", () =
     assert.equal(getFeatureReservationTtlMs("career_readiness"), 90000); // 90s
   });
 
-  test("1. First trial reservation succeeds and returns PROCEED_TRIAL", async () => {
+  test("1. First paid reservation succeeds and returns PROCEED_PAID", async () => {
     const res = await reserveAiRequest(db, {
       uid,
       requestId: validUuid1,
       feature: "assessment",
     });
 
-    assert.equal(res.action, "PROCEED_TRIAL");
-    assert.equal(res.isPaid, false);
-    assert.equal(res.remainingAttempts, 2); // 3 - (0 + 1) = 2
+    assert.equal(res.action, "PROCEED_PAID");
+    assert.equal(res.isPaid, true);
+    assert.equal(res.remainingAttempts, 999);
 
-    const candidate = db._getDoc(`candidates/${uid}`).data();
-    assert.deepEqual(candidate.activeReservationIds, [validUuid1]);
+    const reqDoc = db._getDoc(`candidates/${uid}/ai_requests/${validUuid1}`).data();
+    assert.equal(reqDoc.status, "reserved");
+    assert.equal(reqDoc.isPaid, true);
   });
 
   test("2. Reservation does not increment completed usage (trialAiUsageCount)", async () => {
@@ -168,11 +169,10 @@ describe("Backend AI Trial Usage Reservation & Quota Lifecycle Unit Tests", () =
     });
 
     const candidate = db._getDoc(`candidates/${uid}`).data();
-    assert.equal(candidate.trialAiUsageCount, 0); // Invariant: must stay 0 during reservation
-    assert.deepEqual(candidate.activeReservationIds, [validUuid1]);
+    assert.equal(candidate.trialAiUsageCount, 0); // Invariant: must stay 0
   });
 
-  test("3. Successful commit increments usage exactly once and removes reservation", async () => {
+  test("3. Successful commit marks request completed and saves payload", async () => {
     await reserveAiRequest(db, {
       uid,
       requestId: validUuid1,
@@ -187,11 +187,6 @@ describe("Backend AI Trial Usage Reservation & Quota Lifecycle Unit Tests", () =
     });
 
     assert.equal(commitRes.committed, true);
-    assert.equal(commitRes.totalUsed, 1);
-
-    const candidate = db._getDoc(`candidates/${uid}`).data();
-    assert.equal(candidate.trialAiUsageCount, 1);
-    assert.deepEqual(candidate.activeReservationIds, []); // Slot released
 
     const reqDoc = db._getDoc(`candidates/${uid}/ai_requests/${validUuid1}`).data();
     assert.equal(reqDoc.status, "completed");
@@ -216,7 +211,6 @@ describe("Backend AI Trial Usage Reservation & Quota Lifecycle Unit Tests", () =
 
     const candidate = db._getDoc(`candidates/${uid}`).data();
     assert.equal(candidate.trialAiUsageCount, 0); // Still 0
-    assert.deepEqual(candidate.activeReservationIds, []); // Released
 
     const reqDoc = db._getDoc(`candidates/${uid}/ai_requests/${validUuid1}`).data();
     assert.equal(reqDoc.status, "refunded");
@@ -259,9 +253,6 @@ describe("Backend AI Trial Usage Reservation & Quota Lifecycle Unit Tests", () =
     });
 
     assert.equal(dupRes.action, "IN_PROGRESS");
-
-    const candidate = db._getDoc(`candidates/${uid}`).data();
-    assert.deepEqual(candidate.activeReservationIds, [validUuid1]); // Still only 1 entry
   });
 
   test("7. Completed duplicate request ID does not consume another attempt (replays payload)", async () => {
@@ -287,9 +278,6 @@ describe("Backend AI Trial Usage Reservation & Quota Lifecycle Unit Tests", () =
 
     assert.equal(replayRes.action, "REPLAY_PAYLOAD");
     assert.deepEqual(replayRes.payload, { items: [1, 2, 3] });
-
-    const candidate = db._getDoc(`candidates/${uid}`).data();
-    assert.equal(candidate.trialAiUsageCount, 1); // Remains 1 (0 additional quota used)
   });
 
   test("8. Refunded and expired IDs cannot be reused", async () => {
@@ -311,8 +299,13 @@ describe("Backend AI Trial Usage Reservation & Quota Lifecycle Unit Tests", () =
     assert.equal(reExpired.action, "REJECT_TERMINAL");
   });
 
-  test("9. Three completed attempts block another reservation (QUOTA_EXHAUSTED)", async () => {
-    db._updateDoc(`candidates/${uid}`, { trialAiUsageCount: 3 });
+  test("9. Trial candidate is blocked from AI Assessment (UNAUTHORIZED)", async () => {
+    db._updateDoc(`candidates/${uid}`, {
+      subscriptionPlanId: "free_trial_7d",
+      subscriptionStatus: "trial",
+      trialExpiryDate: futureTrialDate,
+      isPremium: true,
+    });
 
     const res = await reserveAiRequest(db, {
       uid,
@@ -320,50 +313,43 @@ describe("Backend AI Trial Usage Reservation & Quota Lifecycle Unit Tests", () =
       feature: "assessment",
     });
 
-    assert.equal(res.action, "QUOTA_EXHAUSTED");
-    assert.equal(res.remainingAttempts, 0);
-
-    const candidate = db._getDoc(`candidates/${uid}`).data();
-    assert.deepEqual(candidate.activeReservationIds, []);
+    assert.equal(res.action, "UNAUTHORIZED");
+    assert.match(res.message, /Premium Required/);
   });
 
-  test("10. Two completed plus one active reservation block another reservation", async () => {
+  test("10. Trial candidate is blocked from Career Readiness (UNAUTHORIZED)", async () => {
     db._updateDoc(`candidates/${uid}`, {
-      trialAiUsageCount: 2,
-      activeReservationIds: [validUuid1],
+      subscriptionPlanId: "free_trial_7d",
+      subscriptionStatus: "trial",
+      trialExpiryDate: futureTrialDate,
+      isPremium: true,
     });
 
     const res = await reserveAiRequest(db, {
       uid,
-      requestId: validUuid2,
+      requestId: validUuid1,
       feature: "career_readiness",
     });
 
-    assert.equal(res.action, "QUOTA_EXHAUSTED");
-    assert.equal(res.remainingAttempts, 0);
+    assert.equal(res.action, "UNAUTHORIZED");
+    assert.match(res.message, /Premium Required/);
   });
 
-  test("11. Shared limit: 2 Assessments + 1 Career Readiness consume the 3 attempts cleanly", async () => {
-    // Attempt 1: Assessment
-    await reserveAiRequest(db, { uid, requestId: validUuid1, feature: "assessment" });
-    await commitAiRequest(db, { uid, requestId: validUuid1, feature: "assessment", responsePayload: {} });
+  test("11. Mock Premium is completely removed and rejected for Assessment and Career Readiness", async () => {
+    db._updateDoc(`candidates/${uid}`, {
+      subscriptionPlanId: undefined,
+      subscriptionStatus: "none",
+      subscriptionExpiryDate: undefined,
+      isPremium: false,
+      mockPremiumEnabled: true,
+      isAuthorizedTester: true,
+    });
 
-    // Attempt 2: Assessment
-    await reserveAiRequest(db, { uid, requestId: validUuid2, feature: "assessment" });
-    await commitAiRequest(db, { uid, requestId: validUuid2, feature: "assessment", responsePayload: {} });
+    const res1 = await reserveAiRequest(db, { uid, requestId: validUuid1, feature: "assessment" });
+    assert.equal(res1.action, "UNAUTHORIZED");
 
-    // Attempt 3: Career Readiness
-    const res3 = await reserveAiRequest(db, { uid, requestId: validUuid3, feature: "career_readiness" });
-    assert.equal(res3.action, "PROCEED_TRIAL");
-    assert.equal(res3.remainingAttempts, 0);
-    await commitAiRequest(db, { uid, requestId: validUuid3, feature: "career_readiness", responsePayload: {} });
-
-    // Attempt 4: Should be blocked!
-    const res4 = await reserveAiRequest(db, { uid, requestId: validUuid4, feature: "assessment" });
-    assert.equal(res4.action, "QUOTA_EXHAUSTED");
-
-    const candidate = db._getDoc(`candidates/${uid}`).data();
-    assert.equal(candidate.trialAiUsageCount, 3);
+    const res2 = await reserveAiRequest(db, { uid, requestId: validUuid2, feature: "career_readiness" });
+    assert.equal(res2.action, "UNAUTHORIZED");
   });
 
   test("12. Paid requests bypass the trial quota", async () => {

@@ -169,42 +169,41 @@ describe("Assessment Endpoint Quota & Idempotency Integration Tests (generateAss
   beforeEach(() => {
     process.env.GEMINI_API_KEY = "test-gemini-key";
     db = new MockFirestore();
-    // Default candidate in active 7-day trial with 0 attempts used
+    // Default candidate has active paid premium so generation/caching can be tested
     db._setDoc(`candidates/${uid}`, {
       isPremium: true,
-      subscriptionPlanId: "free_trial_7d",
-      subscriptionStatus: "trial",
-      trialExpiryDate: futureTrialDate,
+      subscriptionPlanId: "premium_monthly",
+      subscriptionStatus: "active",
+      subscriptionExpiryDate: futurePaidDate,
       trialAiUsageCount: 0,
       activeReservationIds: [],
     });
   });
 
-  test("1. Trial assessment success consumes exactly one attempt", async () => {
+  test("1. Trial candidate is blocked from generating assessments (permission-denied)", async () => {
+    db._setDoc(`candidates/${uid}`, {
+      isPremium: true,
+      subscriptionPlanId: "free_trial_7d",
+      subscriptionStatus: "trial",
+      trialExpiryDate: futureTrialDate,
+    });
+
     let invoked = false;
     const mockFetch = createMockGeminiFetch({ onInvoke: () => { invoked = true; } });
 
-    const result = await handleGenerateAssessmentQuestions(
-      {
-        auth: { uid },
-        data: { requestId: uuid1, skill: "Flutter", difficulty: "Medium", count: 2 },
-      },
-      db,
-      mockFetch
+    await assert.rejects(
+      async () => handleGenerateAssessmentQuestions(
+        {
+          auth: { uid },
+          data: { requestId: uuid1, skill: "Flutter", difficulty: "Medium", count: 2 },
+        },
+        db,
+        mockFetch
+      ),
+      (err) => err.code === "permission-denied"
     );
 
-    assert.equal(invoked, true);
-    assert.ok(result.questions);
-    assert.equal(result.questions.length, 2);
-
-    const candidate = db._getDoc(`candidates/${uid}`).data();
-    assert.equal(candidate.trialAiUsageCount, 1);
-    assert.deepEqual(candidate.activeReservationIds, []);
-
-    const reqDoc = db._getDoc(`candidates/${uid}/ai_requests/${uuid1}`).data();
-    assert.equal(reqDoc.status, "completed");
-    assert.equal(reqDoc.isPaid, false);
-    assert.equal(reqDoc.hasPayloadDoc, true);
+    assert.equal(invoked, false);
   });
 
   test("2. Paid assessment success consumes zero trial attempts", async () => {
@@ -353,8 +352,11 @@ describe("Assessment Endpoint Quota & Idempotency Integration Tests (generateAss
     assert.equal(invoked, false);
   });
 
-  test("7. Quota exhaustion does not invoke Gemini", async () => {
-    db._updateDoc(`candidates/${uid}`, { trialAiUsageCount: 3 });
+  test("7. Free candidate without premium does not invoke Gemini", async () => {
+    db._setDoc(`candidates/${uid}`, {
+      isPremium: false,
+      subscriptionStatus: "none",
+    });
 
     let invoked = false;
     const mockFetch = createMockGeminiFetch({ onInvoke: () => { invoked = true; } });
@@ -372,7 +374,6 @@ describe("Assessment Endpoint Quota & Idempotency Integration Tests (generateAss
       },
       (err) => {
         assert.equal(err.code, "permission-denied");
-        assert.ok(err.message.includes("trial AI attempts"));
         return true;
       }
     );
@@ -445,7 +446,7 @@ describe("Assessment Endpoint Quota & Idempotency Integration Tests (generateAss
     assert.deepEqual(res2.questions, res1.questions); // Same questions replayed
 
     const candidate = db._getDoc(`candidates/${uid}`).data();
-    assert.equal(candidate.trialAiUsageCount, 1); // Quota consumed is STILL 1
+    assert.equal(candidate.trialAiUsageCount, 0); // Paid user trial counter untouched
   });
 
   test("10. Completed request with expired payload does not regenerate", async () => {
@@ -486,7 +487,7 @@ describe("Assessment Endpoint Quota & Idempotency Integration Tests (generateAss
 
     assert.equal(invokedCall2, false); // Never regenerates!
     const candidate = db._getDoc(`candidates/${uid}`).data();
-    assert.equal(candidate.trialAiUsageCount, 1); // Quota untouched
+    assert.equal(candidate.trialAiUsageCount, 0); // Quota untouched
   });
 
   test("11. Late commit after expiry does not return generated questions", async () => {
@@ -607,54 +608,26 @@ describe("Assessment Endpoint Quota & Idempotency Integration Tests (generateAss
     assert.deepEqual(candidate.activeReservationIds, []); // Reservation slot released
   });
 
-  test("14. Different assessment requests share the same trial quota", async () => {
+  test("14. Mock premium candidate is strictly rejected (mock premium removed)", async () => {
+    db._setDoc(`candidates/${uid}`, {
+      email: "mock_tester@waqtixllp.com",
+      isPremium: false,
+      subscriptionStatus: "none",
+      mockPremiumEnabled: true,
+      isAuthorizedTester: true,
+    });
+
     const mockFetch = createMockGeminiFetch();
 
-    // Attempt 1: UUID 1
-    await handleGenerateAssessmentQuestions(
-      { auth: { uid }, data: { requestId: uuid1, skill: "Flutter" } },
-      db,
-      mockFetch
-    );
-    assert.equal(db._getDoc(`candidates/${uid}`).data().trialAiUsageCount, 1);
-
-    // Attempt 2: UUID 2
-    await handleGenerateAssessmentQuestions(
-      { auth: { uid }, data: { requestId: uuid2, skill: "Dart" } },
-      db,
-      mockFetch
-    );
-    assert.equal(db._getDoc(`candidates/${uid}`).data().trialAiUsageCount, 2);
-
-    // Attempt 3: UUID 3
-    await handleGenerateAssessmentQuestions(
-      { auth: { uid }, data: { requestId: uuid3, skill: "Firebase" } },
-      db,
-      mockFetch
-    );
-    assert.equal(db._getDoc(`candidates/${uid}`).data().trialAiUsageCount, 3);
-
-    // Attempt 4: UUID 4 (Must be blocked by shared quota!)
-    let invokedCall4 = false;
-    const mockFetch4 = createMockGeminiFetch({ onInvoke: () => { invokedCall4 = true; } });
-
     await assert.rejects(
-      async () => {
-        await handleGenerateAssessmentQuestions(
-          { auth: { uid }, data: { requestId: uuid4, skill: "Kotlin" } },
+      async () =>
+        handleGenerateAssessmentQuestions(
+          { auth: { uid }, data: { requestId: uuid1, skill: "Flutter" } },
           db,
-          mockFetch4
-        );
-      },
-      (err) => {
-        assert.equal(err.code, "permission-denied");
-        assert.ok(err.message.includes("trial AI attempts"));
-        return true;
-      }
+          mockFetch
+        ),
+      (err) => err.code === "permission-denied"
     );
-
-    assert.equal(invokedCall4, false);
-    assert.equal(db._getDoc(`candidates/${uid}`).data().trialAiUsageCount, 3);
   });
 });
 

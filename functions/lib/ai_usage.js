@@ -13,7 +13,6 @@ exports.cleanupExpiredAiRequest = cleanupExpiredAiRequest;
 exports.getAiRequestRecord = getAiRequestRecord;
 const admin = require("firebase-admin");
 const entitlement_1 = require("./entitlement");
-const historical_usage_1 = require("./historical_usage");
 exports.UUIDV4_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 exports.MAX_TRIAL_AI_ATTEMPTS = 3;
 exports.PAYLOAD_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -176,95 +175,33 @@ async function reserveAiRequest(db, params) {
                 };
             }
         }
-        // 3. NEW REQUEST: EVALUATE ENTITLEMENT
+        // 3. NEW REQUEST: EVALUATE ENTITLEMENT (AI Skill Assessment is Premium Only)
         const entitlement = (0, entitlement_1.evaluateCandidateEntitlementData)(candidateData);
-        if (!entitlement.hasAccess) {
+        const hasPremiumAccess = entitlement.reason === "valid_paid";
+        if (!hasPremiumAccess) {
             return {
                 action: "UNAUTHORIZED",
-                message: "An active subscription or free trial is required.",
+                message: "Premium Required. AI Skill Assessment requires an active Premium subscription.",
             };
         }
         const ttlMs = getFeatureReservationTtlMs(feature);
         const leaseExpiry = admin.firestore.Timestamp.fromMillis(now + ttlMs);
         const nowTs = admin.firestore.Timestamp.now();
-        // 4. PAID USER BYPASS (Identity preserved, trial quota untouched)
-        if (entitlement.reason === "valid_paid") {
-            transaction.set(requestRef, {
-                requestId,
-                feature,
-                signature: signature || null,
-                status: "reserved",
-                isPaid: true,
-                hasPayloadDoc: false,
-                reservationExpiresAt: leaseExpiry,
-                createdAt: nowTs,
-            });
-            return {
-                action: "PROCEED_PAID",
-                isPaid: true,
-                remainingAttempts: 999,
-            };
-        }
-        // 5. ACTIVE TRIAL USER: ENFORCE SHARED 3-ATTEMPT QUOTA
-        if (entitlement.reason === "active_trial") {
-            let currentCount;
-            let auditedOnTheFly = false;
-            if (typeof candidateData.trialAiUsageCount === "number") {
-                currentCount = candidateData.trialAiUsageCount;
-            }
-            else {
-                // Fallback: Candidate missing trialAiUsageCount -> Audit historical usage on-the-fly!
-                const audit = await (0, historical_usage_1.auditCandidateHistoricalAiUsage)(db, uid, candidateData);
-                currentCount = audit.proposedUsageCount;
-                auditedOnTheFly = true;
-            }
-            const activeIds = Array.isArray(candidateData.activeReservationIds)
-                ? candidateData.activeReservationIds
-                : [];
-            // Check quota invariant: completed + active < 3
-            if (currentCount + activeIds.length >= exports.MAX_TRIAL_AI_ATTEMPTS) {
-                if (auditedOnTheFly) {
-                    transaction.update(candidateRef, {
-                        trialAiUsageCount: currentCount,
-                        lastUpdated: new Date().toISOString(),
-                    });
-                }
-                return {
-                    action: "QUOTA_EXHAUSTED",
-                    isPaid: false,
-                    remainingAttempts: 0,
-                    message: `All ${exports.MAX_TRIAL_AI_ATTEMPTS} trial AI attempts have been used. Upgrade to Premium.`,
-                };
-            }
-            // Atomically reserve attempt (do NOT increment trialAiUsageCount yet!)
-            transaction.set(requestRef, {
-                requestId,
-                feature,
-                signature: signature || null,
-                status: "reserved",
-                isPaid: false,
-                hasPayloadDoc: false,
-                reservationExpiresAt: leaseExpiry,
-                createdAt: nowTs,
-            });
-            const candidateUpdate = {
-                activeReservationIds: [...activeIds, requestId],
-                lastUpdated: new Date().toISOString(),
-            };
-            if (auditedOnTheFly) {
-                candidateUpdate.trialAiUsageCount = currentCount;
-            }
-            transaction.update(candidateRef, candidateUpdate);
-            const remaining = exports.MAX_TRIAL_AI_ATTEMPTS - (currentCount + activeIds.length + 1);
-            return {
-                action: "PROCEED_TRIAL",
-                isPaid: false,
-                remainingAttempts: remaining,
-            };
-        }
+        // 4. PAID / MOCK PREMIUM USER BYPASS (Identity preserved, full access)
+        transaction.set(requestRef, {
+            requestId,
+            feature,
+            signature: signature || null,
+            status: "reserved",
+            isPaid: true,
+            hasPayloadDoc: false,
+            reservationExpiresAt: leaseExpiry,
+            createdAt: nowTs,
+        });
         return {
-            action: "UNAUTHORIZED",
-            message: "Candidate has no active trial or subscription entitlement.",
+            action: "PROCEED_PAID",
+            isPaid: true,
+            remainingAttempts: 999,
         };
     });
 }
@@ -307,10 +244,14 @@ async function recordCacheHitAiRequest(db, params) {
         }
         const candidateData = candidateDoc.data() || {};
         const entitlement = (0, entitlement_1.evaluateCandidateEntitlementData)(candidateData);
-        if (!entitlement.hasAccess) {
-            return { recorded: false, action: "UNAUTHORIZED", message: "An active subscription or free trial is required." };
-        }
         const isPaid = entitlement.reason === "valid_paid";
+        if (!isPaid) {
+            return {
+                recorded: false,
+                action: "UNAUTHORIZED",
+                message: "Premium Required. Career Readiness requires an active Premium subscription.",
+            };
+        }
         const cachedGuidance = cacheDoc.exists && ((_a = cacheDoc.data()) === null || _a === void 0 ? void 0 : _a.status) === "ready" ? (_b = cacheDoc.data()) === null || _b === void 0 ? void 0 : _b.guidance : null;
         // 2. EVALUATE EXISTING REQUEST (IDEMPOTENCY & BINDING)
         if (requestDoc.exists) {
@@ -486,16 +427,16 @@ async function acquireCareerReadinessReservationAndLock(db, params) {
                 };
             }
         }
-        // 3. NEW REQUEST: EVALUATE ENTITLEMENT
+        // 3. NEW REQUEST: EVALUATE ENTITLEMENT (Career Readiness is Premium Only)
         const entitlement = (0, entitlement_1.evaluateCandidateEntitlementData)(candidateData);
-        if (!entitlement.hasAccess) {
+        const hasPremiumAccess = entitlement.reason === "valid_paid";
+        if (!hasPremiumAccess) {
             return {
                 action: "UNAUTHORIZED",
-                message: "An active subscription or free trial is required.",
+                message: "Premium Required. Career Readiness requires an active Premium subscription.",
             };
         }
-        const isPaid = entitlement.reason === "valid_paid";
-        // 4. CHECK READY CACHE (ZERO QUOTA CACHE HIT) BEFORE QUOTA REJECTION
+        // 4. CHECK READY CACHE (ZERO QUOTA CACHE HIT) BEFORE GENERATING
         const hasReadyCache = cacheDoc.exists && ((_g = cacheDoc.data()) === null || _g === void 0 ? void 0 : _g.status) === "ready" && ((_h = cacheDoc.data()) === null || _h === void 0 ? void 0 : _h.guidance) != null;
         if (hasReadyCache && !forceRefresh) {
             const nowTs = admin.firestore.Timestamp.now();
@@ -505,7 +446,7 @@ async function acquireCareerReadinessReservationAndLock(db, params) {
                 feature: "career_readiness",
                 signature: cleanSig,
                 status: "completed",
-                isPaid,
+                isPaid: true,
                 isCacheHit: true,
                 hasPayloadDoc: false,
                 completedAt: nowTs,
@@ -513,7 +454,7 @@ async function acquireCareerReadinessReservationAndLock(db, params) {
             });
             return {
                 action: "RETURN_CACHE",
-                isPaid,
+                isPaid: true,
                 payload: (_j = cacheDoc.data()) === null || _j === void 0 ? void 0 : _j.guidance,
                 message: "Returning cached career readiness guidance.",
             };
@@ -528,38 +469,7 @@ async function acquireCareerReadinessReservationAndLock(db, params) {
                 message: "Career readiness guidance is currently being generated for this profile. Please wait or retry shortly.",
             };
         }
-        // 6. CHECK TRIAL QUOTA (Paid users bypass)
-        let currentCount;
-        let auditedOnTheFly = false;
-        if (typeof candidateData.trialAiUsageCount === "number") {
-            currentCount = candidateData.trialAiUsageCount;
-        }
-        else {
-            // Fallback: Candidate missing trialAiUsageCount -> Audit historical usage on-the-fly!
-            const audit = await (0, historical_usage_1.auditCandidateHistoricalAiUsage)(db, uid, candidateData);
-            currentCount = audit.proposedUsageCount;
-            auditedOnTheFly = true;
-        }
-        const activeIds = Array.isArray(candidateData.activeReservationIds)
-            ? candidateData.activeReservationIds
-            : [];
-        if (!isPaid) {
-            if (currentCount + activeIds.length >= exports.MAX_TRIAL_AI_ATTEMPTS) {
-                if (auditedOnTheFly) {
-                    transaction.update(candidateRef, {
-                        trialAiUsageCount: currentCount,
-                        lastUpdated: new Date().toISOString(),
-                    });
-                }
-                return {
-                    action: "QUOTA_EXHAUSTED",
-                    isPaid: false,
-                    remainingAttempts: 0,
-                    message: `All ${exports.MAX_TRIAL_AI_ATTEMPTS} trial AI attempts have been used. Upgrade to Premium.`,
-                };
-            }
-        }
-        // 7. ACQUIRE LOCK & RESERVE ATOMICALLY
+        // 6. ACQUIRE LOCK & RESERVE ATOMICALLY (Paid & Mock Premium users receive full access)
         const currentSeq = typeof candidateData.careerGuidanceSeq === "number" ? candidateData.careerGuidanceSeq : 0;
         const newSeq = currentSeq + 1;
         const ttlMs = getFeatureReservationTtlMs("career_readiness"); // 90000ms
@@ -571,7 +481,7 @@ async function acquireCareerReadinessReservationAndLock(db, params) {
             feature: "career_readiness",
             signature: cleanSig,
             status: "reserved",
-            isPaid,
+            isPaid: true,
             isCacheHit: false,
             hasPayloadDoc: false,
             reservationExpiresAt: leaseExpiry,
@@ -581,40 +491,16 @@ async function acquireCareerReadinessReservationAndLock(db, params) {
         const cacheExistingData = cacheDoc.exists ? cacheDoc.data() : {};
         transaction.set(cacheRef, Object.assign(Object.assign({}, cacheExistingData), { signature: cleanSig, status: "locked", lockOwner: requestId, lockExpiresAt: leaseExpiry, seq: newSeq, updatedAt: nowTs }));
         // Update candidate document
-        if (isPaid) {
-            const paidUpdate = {
-                careerGuidanceSeq: newSeq,
-                lastUpdated: new Date().toISOString(),
-            };
-            if (auditedOnTheFly) {
-                paidUpdate.trialAiUsageCount = currentCount;
-            }
-            transaction.update(candidateRef, paidUpdate);
-            return {
-                action: "PROCEED_PAID",
-                isPaid: true,
-                remainingAttempts: 999,
-                seq: newSeq,
-            };
-        }
-        else {
-            const trialUpdate = {
-                activeReservationIds: [...activeIds, requestId],
-                careerGuidanceSeq: newSeq,
-                lastUpdated: new Date().toISOString(),
-            };
-            if (auditedOnTheFly) {
-                trialUpdate.trialAiUsageCount = currentCount;
-            }
-            transaction.update(candidateRef, trialUpdate);
-            const remaining = exports.MAX_TRIAL_AI_ATTEMPTS - (currentCount + activeIds.length + 1);
-            return {
-                action: "PROCEED_TRIAL",
-                isPaid: false,
-                remainingAttempts: remaining,
-                seq: newSeq,
-            };
-        }
+        transaction.update(candidateRef, {
+            careerGuidanceSeq: newSeq,
+            lastUpdated: new Date().toISOString(),
+        });
+        return {
+            action: "PROCEED_PAID",
+            isPaid: true,
+            remainingAttempts: 999,
+            seq: newSeq,
+        };
     });
 }
 /**

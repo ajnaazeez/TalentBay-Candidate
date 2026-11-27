@@ -99,7 +99,7 @@ class _AiCvInputScreenState extends ConsumerState<AiCvInputScreen> {
   }
 
   Future<void> _generateCv(CandidateModel candidate) async {
-    // 0. Access Verification (Paid or Active Trial permitted)
+    // 0. Access Verification (All authenticated candidates permitted for watermarked preview)
     if (!AiCvSubscriptionGuard.hasAccess(candidate)) {
       SubscriptionPromptDialog.show(
         context,
@@ -214,30 +214,22 @@ class _AiCvInputScreenState extends ConsumerState<AiCvInputScreen> {
                     _buildHeroBanner(isDark),
                     const SizedBox(height: 16),
 
-                    // Subscription/Trial Status Banner
+                    // Free Preview / Watermark Notice Banner
                     if (!candidate.hasActivePaidPremium) ...[
                       Container(
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: candidate.isTrialActive
-                              ? AppColors.primaryLight.withValues(alpha: 0.1)
-                              : AppColors.orangeAccent.withValues(alpha: 0.12),
+                          color: AppColors.orangeAccent.withValues(alpha: 0.12),
                           borderRadius: BorderRadius.circular(10),
                           border: Border.all(
-                            color: candidate.isTrialActive
-                                ? AppColors.primaryLight.withValues(alpha: 0.4)
-                                : AppColors.orangeAccent.withValues(alpha: 0.5),
+                            color: AppColors.orangeAccent.withValues(alpha: 0.5),
                           ),
                         ),
                         child: Row(
                           children: [
-                            Icon(
-                              candidate.isTrialActive
-                                  ? Icons.auto_awesome
-                                  : Icons.workspace_premium,
-                              color: candidate.isTrialActive
-                                  ? (isDark ? AppColors.primaryDark : AppColors.primaryLight)
-                                  : AppColors.orangeAccent,
+                            const Icon(
+                              Icons.auto_awesome,
+                              color: AppColors.orangeAccent,
                               size: 24,
                             ),
                             const SizedBox(width: 12),
@@ -245,23 +237,17 @@ class _AiCvInputScreenState extends ConsumerState<AiCvInputScreen> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
-                                    candidate.isTrialActive
-                                        ? '7-Day Free Trial Active'
-                                        : 'Subscription Required',
+                                  const Text(
+                                    'Free Watermarked Preview',
                                     style: TextStyle(
                                       fontWeight: FontWeight.bold,
                                       fontSize: 13,
-                                      color: candidate.isTrialActive
-                                          ? (isDark ? AppColors.primaryDark : AppColors.primaryLight)
-                                          : AppColors.orangeAccent,
+                                      color: AppColors.orangeAccent,
                                     ),
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    candidate.isTrialActive
-                                        ? 'You can generate and preview your ATS resume with a watermark. Upgrade to Premium for unwatermarked export & download.'
-                                        : 'AI CV Creation requires an active subscription or free trial. Upgrade to generate your ATS resume.',
+                                    'You can generate and preview your ATS resume with a watermark. Upgrade to Premium to save and download clean PDFs without watermarks.',
                                     style: TextStyle(
                                       fontSize: 11,
                                       color: isDark ? AppColors.textSubDark : AppColors.textSubLight,
@@ -275,12 +261,11 @@ class _AiCvInputScreenState extends ConsumerState<AiCvInputScreen> {
                                 SubscriptionPromptDialog.show(
                                   context,
                                   customTitle: 'AI CV CREATION (PREMIUM)',
-                                  customMessage: candidate.isTrialActive
-                                      ? 'Remove the watermark and unlock your AI-generated CV. Upgrade to Premium to download and save your CV without the TalentBay Preview watermark.'
-                                      : 'AI CV Creation is an exclusive Premium feature. Upgrade to Premium to generate ATS-optimized resumes.',
+                                  customMessage:
+                                      'Upgrade to Premium to download clean PDFs and save your CV without the TalentBay Preview watermark.',
                                 );
                               },
-                              child: Text(candidate.isTrialActive ? 'Upgrade' : 'Unlock'),
+                              child: const Text('Upgrade'),
                             ),
                           ],
                         ),
@@ -684,9 +669,7 @@ class _AiCvInputScreenState extends ConsumerState<AiCvInputScreen> {
                         label: Text(
                           candidate.hasActivePaidPremium
                               ? 'Generate ATS Resume with AI'
-                              : (candidate.isTrialActive
-                                  ? 'Generate ATS Resume (Trial Preview)'
-                                  : 'Unlock to Generate AI Resume'),
+                              : 'Generate ATS Resume (Free Watermarked Preview)',
                           textAlign: TextAlign.center,
                           style: const TextStyle(
                             fontSize: 15,

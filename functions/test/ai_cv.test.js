@@ -87,15 +87,15 @@ describe("Backend AI CV Creation Reliability & Export Tests", () => {
     assert.equal(paidResult.hasAccess, true);
     assert.equal(paidResult.reason, "valid_paid");
 
-    // 2. Active 7-day trial candidate -> hasAccess: true, active_trial (ALLOWED under Step 27)
+    // 2. Discontinued trial candidate -> hasAccess: false, expired_trial
     const trialCandidate = {
       subscriptionPlanId: "7_days_trial",
       subscriptionStatus: "trial",
       trialExpiryDate: futureDate,
     };
     const trialResult = evaluateCandidateEntitlementData(trialCandidate);
-    assert.equal(trialResult.hasAccess, true);
-    assert.equal(trialResult.reason, "active_trial");
+    assert.equal(trialResult.hasAccess, false);
+    assert.equal(trialResult.reason, "expired_trial");
 
     // 3. Free candidate without subscription -> hasAccess: false, no_entitlement (BLOCKED)
     const freeCandidate = {

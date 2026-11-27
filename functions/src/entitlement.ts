@@ -1,5 +1,3 @@
-import * as admin from "firebase-admin";
-
 export interface EntitlementResult {
   hasAccess: boolean;
   reason: "valid_paid" | "active_trial" | "expired_trial" | "expired_paid" | "no_entitlement";
@@ -98,7 +96,8 @@ export function evaluateCandidateEntitlementData(
   const isPaidPlan = planId.length > 0 && planId !== "7_days_trial" && planId !== "free_trial_7d";
 
   // 1. PRECEDENCE 1: Active Paid Subscription (Highest priority - never shortened)
-  if (isPaidPlan && paidExpiry && paidExpiry > now && data.subscriptionStatus !== "cancelled") {
+  // Cancelled subscriptions retain access until their unexpired paidExpiry date.
+  if (isPaidPlan && paidExpiry && paidExpiry > now) {
     return {
       hasAccess: true,
       reason: "valid_paid",
@@ -107,33 +106,23 @@ export function evaluateCandidateEntitlementData(
     };
   }
 
-  // 2. PRECEDENCE 2: Active 7-Day Firebase Trial
-  if (trialExpiry && trialExpiry > now) {
-    return {
-      hasAccess: true,
-      reason: "active_trial",
-      subscriptionStatus: "trial",
-      expiresAt: trialExpiry,
-    };
-  }
-
-  // 3. PRECEDENCE 3: Expired Trial
-  if (!isPaidPlan && trialExpiry && trialExpiry <= now) {
-    return {
-      hasAccess: false,
-      reason: "expired_trial",
-      subscriptionStatus: "expired",
-      expiresAt: trialExpiry,
-    };
-  }
-
-  // 4. PRECEDENCE 4: Expired Paid Subscription
+  // 2. PRECEDENCE 2: Expired Paid Subscription
   if (isPaidPlan && paidExpiry && paidExpiry <= now) {
     return {
       hasAccess: false,
       reason: "expired_paid",
       subscriptionStatus: "expired",
       expiresAt: paidExpiry,
+    };
+  }
+
+  // 3. 7-Day Free Trial Discontinued: Trial dates/plans never grant premium access
+  if (trialExpiry) {
+    return {
+      hasAccess: false,
+      reason: "expired_trial",
+      subscriptionStatus: "expired",
+      expiresAt: trialExpiry,
     };
   }
 
@@ -207,66 +196,12 @@ export async function verifyCandidateEntitlement(
 
 /**
  * Atomically grants an initial 7-day free trial to an eligible candidate.
- * Concurrency-safe and idempotent: duplicate invocations will NEVER restart or extend the trial.
- * Does NOT overwrite existing valid paid subscriptions.
+ * NOTE: The 7-day free trial system is discontinued. This function is deactivated and returns a safe no-op.
  */
 export async function grantInitialTrial(
   uid: string,
   db: FirebaseFirestore.Firestore
 ): Promise<{ granted: boolean; reason: string }> {
-  const candidateRef = db.collection("candidates").doc(uid);
-  const userRef = db.collection("users").doc(uid);
-
-  return await db.runTransaction(async (transaction) => {
-    const doc = await transaction.get(candidateRef);
-    if (!doc.exists) {
-      return { granted: false, reason: "candidate_not_found" };
-    }
-
-    const data = doc.data() || {};
-
-    // Invariant 1: If trial was already used, never grant another trial
-    if (data.hasUsedTrial === true) {
-      return { granted: false, reason: "already_used_trial" };
-    }
-
-    // Invariant 2: If trial start or expiry date exists, never overwrite or extend
-    if (data.trialStartDate != null || data.trialExpiryDate != null) {
-      return { granted: false, reason: "trial_already_initialized" };
-    }
-
-    // Invariant 3: Never overwrite an existing active paid subscription
-    const planId = (data.subscriptionPlanId || "").toString();
-    const isPaidPlan = planId.length > 0 && planId !== "7_days_trial" && planId !== "free_trial_7d";
-    const paidExpiry = parseEntitlementDate(data.subscriptionExpiryDate);
-    if (isPaidPlan && paidExpiry && paidExpiry > new Date()) {
-      return { granted: false, reason: "active_paid_subscription_exists" };
-    }
-
-    // Server-side trusted timestamp calculation
-    const now = admin.firestore.Timestamp.now();
-    const sevenDaysMillis = 7 * 24 * 60 * 60 * 1000;
-    const expiry = admin.firestore.Timestamp.fromMillis(now.toMillis() + sevenDaysMillis);
-
-    transaction.update(candidateRef, {
-      hasUsedTrial: true,
-      trialStartDate: now,
-      trialExpiryDate: expiry,
-      isPremium: true,
-      subscriptionStatus: "trial",
-      subscriptionPlanId: "free_trial_7d",
-      lastUpdated: now.toDate().toISOString(),
-    });
-
-    transaction.set(
-      userRef,
-      {
-        isPremium: true,
-        subscriptionPlanId: "free_trial_7d",
-      },
-      { merge: true }
-    );
-
-    return { granted: true, reason: "trial_granted" };
-  });
+  // Free trial system is discontinued across all platforms.
+  return { granted: false, reason: "trial_system_discontinued" };
 }

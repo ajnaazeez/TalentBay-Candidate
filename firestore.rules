@@ -8,11 +8,13 @@ service cloud.firestore {
       allow create: if request.auth != null && request.auth.uid == userId
         && request.resource.data.role == 'candidate'
         && (!('isPremium' in request.resource.data) || request.resource.data.isPremium == false)
-        && !('subscriptionPlanId' in request.resource.data);
+        && !('subscriptionPlanId' in request.resource.data)
+        && !('mockPremiumEnabled' in request.resource.data)
+        && !('isAuthorizedTester' in request.resource.data);
       allow update: if request.auth != null && request.auth.uid == userId
         && request.resource.data.role == resource.data.role
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'isPremium', 'subscriptionPlanId'
+          'isPremium', 'subscriptionPlanId', 'mockPremiumEnabled', 'isAuthorizedTester'
         ]);
       allow delete: if request.auth != null && request.auth.uid == userId;
     }
@@ -74,7 +76,9 @@ service cloud.firestore {
         && !('trialExpiryDate' in request.resource.data)
         && !('trialAiUsageCount' in request.resource.data)
         && !('activeReservationIds' in request.resource.data)
-        && !('subscriptionPlanId' in request.resource.data);
+        && !('subscriptionPlanId' in request.resource.data)
+        && !('mockPremiumEnabled' in request.resource.data)
+        && !('isAuthorizedTester' in request.resource.data);
 
       // Clients cannot modify protected billing and trial fields on update.
       // Direct writes to latestGeneratedCv require verified active paid subscription.
@@ -95,7 +99,13 @@ service cloud.firestore {
           'appleSubscriptionId',
           'razorpaySubscriptionId',
           'razorpayPaymentId',
-          'razorpayOrderId'
+          'razorpayOrderId',
+          'weeklyApplicationsCount',
+          'weeklyApplicationsWindowStart',
+          'weeklyApplicationsResetAt',
+          'lastApplicationAt',
+          'mockPremiumEnabled',
+          'isAuthorizedTester'
         ])
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['latestGeneratedCv']) || isPaidCandidate());
 

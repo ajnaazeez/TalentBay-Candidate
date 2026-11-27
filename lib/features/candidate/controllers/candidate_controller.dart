@@ -23,11 +23,9 @@ class CandidateController extends StreamNotifier<CandidateModel?> {
 
     if (user != null) {
       return _repository.getCandidateStream(user.uid).map((candidate) {
-        if (candidate != null &&
-            !candidate.isTrialActive &&
-            candidate.isPremium &&
-            candidate.subscriptionExpiryDate != null) {
-          if (candidate.subscriptionExpiryDate!.isBefore(DateTime.now())) {
+        if (candidate != null) {
+          final isPaidActive = candidate.hasActivePaidPremium;
+          if (candidate.isPremium && !isPaidActive) {
             // Asynchronously update Firestore so future reads are correct
             Future.microtask(() {
               _repository.markSubscriptionExpired(candidate.uid);
@@ -35,23 +33,11 @@ class CandidateController extends StreamNotifier<CandidateModel?> {
             // Immediately yield the un-premium state
             return candidate.copyWith(
               isPremium: false,
-              subscriptionStatus: 'expired',
+              subscriptionStatus: candidate.subscriptionStatus == 'active'
+                  ? 'expired'
+                  : candidate.subscriptionStatus,
             );
           }
-        }
-
-        // Auto-initialize 7-day free trial for eligible new candidate
-        if (candidate != null &&
-            !candidate.hasActivePaidPremium &&
-            !candidate.hasUsedTrial &&
-            candidate.trialExpiryDate == null) {
-          Future.microtask(() async {
-            try {
-              await FirebaseFunctions.instanceFor(region: 'us-central1')
-                  .httpsCallable('startCandidateFreeTrial')
-                  .call();
-            } catch (_) {}
-          });
         }
 
         return candidate;

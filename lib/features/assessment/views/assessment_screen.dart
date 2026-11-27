@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 import '../models/assessment_model.dart';
 import '../services/assessment_service.dart';
 import '../repositories/assessment_repository.dart';
+import 'widgets/assessment_disclaimer_widget.dart';
 import '../../candidate/controllers/candidate_controller.dart';
 import '../../../../core/utils/firebase_error_handler.dart';
 import '../../../../core/theme/app_colors.dart';
@@ -47,29 +48,26 @@ class _AssessmentScreenState extends ConsumerState<AssessmentScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final candidate = ref.read(candidateControllerProvider).value;
-      if (candidate != null && !candidate.hasActivePaidPremium) {
-        if (!candidate.isTrialActive) {
-          SubscriptionPromptDialog.show(context, barrierDismissible: false).then(
-            (_) {
-              if (mounted) Navigator.of(context).pop();
-            },
-          );
-          return;
-        }
-        if (candidate.hasExhaustedTrialAiQuota) {
-          SubscriptionPromptDialog.show(
-            context,
-            barrierDismissible: false,
-            customTitle: 'Trial Limit Reached',
-            customMessage:
-                'All 3 shared trial AI attempts have been used. Upgrade to Premium for unlimited skill assessments and career roadmaps.',
-          ).then(
-            (_) {
-              if (mounted) Navigator.of(context).pop();
-            },
-          );
-          return;
-        }
+      if (candidate == null || !candidate.hasAssessmentAndCareerReadinessAccess) {
+        setState(() {
+          _isLoading = false;
+          _isGenerating = false;
+          _errorMessage =
+              'Premium Required. AI Skill Assessment requires an active Premium subscription.';
+          _errorCode = 'permission-denied';
+        });
+        SubscriptionPromptDialog.show(
+          context,
+          barrierDismissible: false,
+          customTitle: 'Premium Required',
+          customMessage:
+              'AI Skill Assessment requires an active Premium subscription. Upgrade to Premium for full access to skill assessments.',
+        ).then(
+          (_) {
+            if (mounted) Navigator.of(context).pop();
+          },
+        );
+        return;
       }
       _loadQuestions();
     });
@@ -97,6 +95,18 @@ class _AssessmentScreenState extends ConsumerState<AssessmentScreen> {
 
   Future<void> _loadQuestions({bool isRetry = false}) async {
     if (_isGenerating) return;
+
+    final candidate = ref.read(candidateControllerProvider).value;
+    if (candidate == null || !candidate.hasAssessmentAndCareerReadinessAccess) {
+      setState(() {
+        _isLoading = false;
+        _isGenerating = false;
+        _errorMessage =
+            'Premium Required. AI Skill Assessment requires an active Premium subscription.';
+        _errorCode = 'permission-denied';
+      });
+      return;
+    }
 
     // Generate fresh requestId for new generation, preserve for retry
     if (!isRetry || _currentRequestId == null) {
@@ -155,7 +165,9 @@ class _AssessmentScreenState extends ConsumerState<AssessmentScreen> {
 
         final isQuotaOrPermission = errorCode == 'permission-denied' ||
             errorCode == 'resource-exhausted' ||
-            errorMsg.toLowerCase().contains('trial ai attempts') ||
+            errorCode == 'unauthenticated' ||
+            errorMsg.toLowerCase().contains('subscription') ||
+            errorMsg.toLowerCase().contains('premium') ||
             errorMsg.toLowerCase().contains('quota');
 
         setState(() {
@@ -163,15 +175,15 @@ class _AssessmentScreenState extends ConsumerState<AssessmentScreen> {
           _isGenerating = false;
           _errorCode = errorCode;
           _errorMessage = isQuotaOrPermission
-              ? 'All 3 shared trial AI attempts have been used. Upgrade to Premium for unlimited skill assessments.'
+              ? 'An active Premium subscription is required to access AI Skill Assessments. Upgrade to Premium to unlock.'
               : errorMsg;
         });
 
         if (isQuotaOrPermission) {
           SubscriptionPromptDialog.show(
             context,
-            customTitle: 'Trial Limit Reached',
-            customMessage: 'All 3 shared trial AI attempts have been used. Upgrade to Premium for unlimited skill assessments and career roadmaps.',
+            customTitle: 'Premium Subscription Required',
+            customMessage: 'An active Premium subscription is required to access AI Skill Assessments. Upgrade to Premium for unlimited skill assessments and career roadmaps.',
           );
         } else {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -304,7 +316,6 @@ class _AssessmentScreenState extends ConsumerState<AssessmentScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final candidate = ref.watch(candidateControllerProvider).value;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final backgroundColor = isDark ? Colors.black : Colors.white;
     final textColor = isDark ? Colors.white : Colors.black;
@@ -347,36 +358,6 @@ class _AssessmentScreenState extends ConsumerState<AssessmentScreen> {
                 textAlign: TextAlign.center,
                 style: TextStyle(color: Colors.grey[600], fontSize: 12),
               ),
-              if (candidate != null && candidate.isTrialActive && !candidate.hasActivePaidPremium) ...[
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: AppColors.primaryBrand.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: AppColors.primaryBrand.withValues(alpha: 0.35),
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.auto_awesome, size: 14, color: AppColors.primaryBrand),
-                      const SizedBox(width: 6),
-                      Text(
-                        candidate.remainingTrialAiAttempts > 0
-                            ? '${candidate.remainingTrialAiAttempts} uses remaining'
-                            : 'Trial AI feature limit reached',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          color: AppColors.primaryBrand,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
             ],
           ),
         ),
@@ -384,6 +365,9 @@ class _AssessmentScreenState extends ConsumerState<AssessmentScreen> {
     }
 
     if (_errorMessage != null && _questions.isEmpty) {
+      final isPremiumBlocked = _errorCode == 'permission-denied' ||
+          (_errorMessage?.toLowerCase().contains('premium') ?? false);
+
       return Scaffold(
         backgroundColor: backgroundColor,
         appBar: AppBar(
@@ -410,61 +394,61 @@ class _AssessmentScreenState extends ConsumerState<AssessmentScreen> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Icon(
-                  Icons.error_outline_rounded,
+                  isPremiumBlocked ? Icons.lock_outline_rounded : Icons.error_outline_rounded,
                   size: 48,
-                  color: Colors.orange[400],
+                  color: isPremiumBlocked ? AppColors.primaryBrand : Colors.orange[400],
                 ),
-                const SizedBox(height: 16),
-                Text(
-                  'ASSESSMENT TEMPORARILY UNAVAILABLE',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: textColor,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 1.2,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  _errorMessage ?? 'Unable to generate questions at this moment.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.grey[600], fontSize: 13),
-                ),
-                const SizedBox(height: 24),
-                if (_errorCode == 'permission-denied' ||
-                    _errorCode == 'resource-exhausted' ||
-                    (_errorMessage?.toLowerCase().contains('trial ai attempts') ?? false) ||
-                    (_errorMessage?.toLowerCase().contains('quota') ?? false))
-                  ElevatedButton(
-                    onPressed: () {
-                      SubscriptionPromptDialog.show(
-                        context,
-                        customTitle: 'Trial Limit Reached',
-                        customMessage: _errorMessage,
-                      );
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.black,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 32,
-                        vertical: 16,
-                      ),
-                      elevation: 0,
-                      shape: const RoundedRectangleBorder(
-                        borderRadius: BorderRadius.zero,
-                      ),
-                    ),
-                    child: const Text(
-                      'UPGRADE TO PREMIUM',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 1.2,
-                      ),
-                    ),
-                  )
+                        const SizedBox(height: 16),
+                        Text(
+                          isPremiumBlocked ? 'PREMIUM REQUIRED' : 'ASSESSMENT TEMPORARILY UNAVAILABLE',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: textColor,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 1.2,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          _errorMessage ?? 'Unable to generate questions at this moment.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.grey[600], fontSize: 13),
+                        ),
+                        const SizedBox(height: 24),
+                        if (isPremiumBlocked ||
+                            _errorCode == 'resource-exhausted' ||
+                            (_errorMessage?.toLowerCase().contains('quota') ?? false))
+                          ElevatedButton(
+                            onPressed: () {
+                              SubscriptionPromptDialog.show(
+                                context,
+                                customTitle: 'Premium Required',
+                                customMessage: _errorMessage ??
+                                    'AI Skill Assessment requires an active Premium subscription. Upgrade to Premium for full access.',
+                              );
+                            },
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppColors.primaryBrand,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 32,
+                                vertical: 16,
+                              ),
+                              elevation: 0,
+                              shape: const RoundedRectangleBorder(
+                                borderRadius: BorderRadius.zero,
+                              ),
+                            ),
+                            child: const Text(
+                              'UPGRADE TO PREMIUM',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                letterSpacing: 1.2,
+                              ),
+                            ),
+                          )
                 else
                   ElevatedButton(
                     onPressed: _isGenerating ? null : () => _loadQuestions(isRetry: true),
@@ -1041,6 +1025,10 @@ class AssessmentResultScreen extends StatelessWidget {
                           ),
                         ],
                       ),
+                    ),
+                    const SizedBox(height: 24),
+                    AssessmentDisclaimerWidget(
+                      isDark: Theme.of(context).brightness == Brightness.dark,
                     ),
                   ],
                 ),

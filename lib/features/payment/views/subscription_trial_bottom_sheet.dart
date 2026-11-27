@@ -21,24 +21,15 @@ class SubscriptionTrialBottomSheet extends ConsumerWidget {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
-    final isTrialActive = user?.isTrialActive ?? false;
-    final isPremium = user?.isPremium ?? false;
-    final hasUsedTrial = user?.hasUsedTrial ?? false;
+    final isPremium = user?.hasActivePaidPremium ?? false;
     final plan = PaymentConstants.subscriptionPlans.first;
 
     // Watch Apple product details on iOS
     final appleProductsAsync = ref.watch(appleProductsProvider);
 
-    final titleText = isTrialActive
-        ? '7-DAY FREE TRIAL ACTIVE'
-        : (hasUsedTrial
-            ? 'RENEW SUBSCRIPTION'
-            : 'START 7-DAY FREE TRIAL');
-    final subtitleText = isTrialActive
-        ? 'You have full access to skill assessments, career guidance, and direct recruiter chat. Upgrade anytime to unlock watermark-free CV exports.'
-        : (hasUsedTrial
-            ? 'Renew your subscription to keep your Premium access.'
-            : 'Get 7 days of completely free Premium access. No payment details required.');
+    const titleText = 'UPGRADE TO PREMIUM';
+    const subtitleText =
+        'Get full access to skill assessments, career guidance, direct recruiter messaging, and clean unwatermarked CVs.';
 
     return Container(
       decoration: BoxDecoration(
@@ -102,104 +93,59 @@ class SubscriptionTrialBottomSheet extends ConsumerWidget {
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 24),
+                  _buildBenefitRow(context, '78% Higher Chance of Getting Hired'),
                   _buildBenefitRow(context, 'Apply directly for the job'),
                   _buildBenefitRow(context, 'Chat securely with recruiters'),
                   _buildBenefitRow(context, 'Take skill assessments'),
                   const SizedBox(height: 32),
 
-                  if (isTrialActive) ...[
-                    // Active Free Trial Card
-                    _buildPlanCard(
-                      context,
-                      {
-                        'id': 'free_trial_7d',
-                        'title': '7-Day Free Premium',
-                        'displayAmount': '0',
-                      },
-                      isLoading,
-                      '7-Day Free Trial',
-                      'FREE',
-                      () => Navigator.pop(context),
-                      subtitleText: user?.trialExpiryDate != null
-                          ? 'Active until ${user!.trialExpiryDate!.day}/${user.trialExpiryDate!.month}/${user.trialExpiryDate!.year}'
-                          : 'Full access to all features enabled',
-                      customOfferTag: 'ACTIVE',
-                    ),
-                    const SizedBox(height: 8),
-                    OutlinedButton.icon(
-                      onPressed: () {
-                        Navigator.pop(context);
-                        SubscriptionPromptDialog.show(context);
-                      },
-                      icon: const Icon(Icons.visibility_outlined, size: 16),
-                      label: const Text(
-                        'UPGRADE TO PREMIUM',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 1.0,
-                        ),
+                  // Plan Card (1 Month ₹399)
+                  _buildPlanCard(
+                    context,
+                    plan,
+                    isLoading,
+                    plan['title'],
+                    Platform.isAndroid
+                        ? '₹${plan['displayAmount']}'
+                        : appleProductsAsync.when(
+                            data: (products) {
+                              final match = products.where(
+                                (p) => p.id == plan['appleProductId'],
+                              );
+                              return match.isNotEmpty
+                                  ? match.first.price
+                                  : '₹${plan['displayAmount']}';
+                            },
+                            loading: () => '...',
+                            error: (err, stack) => '₹${plan['displayAmount']}',
+                          ),
+                    () {
+                      Navigator.pop(context);
+                      controller.startSubscription(context, plan);
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.pop(context);
+                      SubscriptionPromptDialog.show(context);
+                    },
+                    icon: const Icon(Icons.visibility_outlined, size: 16),
+                    label: const Text(
+                      'VIEW ALL PLANS',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 1.0,
                       ),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: AppColors.primaryBrand,
-                        side: const BorderSide(color: AppColors.primaryBrand),
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: const RoundedRectangleBorder(),
-                      ),
                     ),
-                  ] else if (hasUsedTrial && !isPremium) ...[
-                    // Renew Plan Card (1 Month ₹399)
-                    _buildPlanCard(
-                      context,
-                      plan,
-                      isLoading,
-                      plan['title'],
-                      Platform.isAndroid
-                          ? '₹${plan['displayAmount']}'
-                          : appleProductsAsync.when(
-                              data: (products) {
-                                final match = products.where(
-                                  (p) => p.id == plan['appleProductId'],
-                                );
-                                return match.isNotEmpty
-                                    ? match.first.price
-                                    : '₹${plan['displayAmount']}';
-                              },
-                              loading: () => '...',
-                              error: (err, stack) => '₹${plan['displayAmount']}',
-                            ),
-                      () {
-                        Navigator.pop(context);
-                        controller.startSubscription(context, plan);
-                      },
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.primaryBrand,
+                      side: const BorderSide(color: AppColors.primaryBrand),
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: const RoundedRectangleBorder(),
                     ),
-                  ] else ...[
-                    // First-Time Free Trial Activation Card
-                    _buildPlanCard(
-                      context,
-                      {
-                        'id': 'free_trial_7d',
-                        'title': '7-Day Free Premium',
-                        'displayAmount': '0',
-                      },
-                      isLoading,
-                      'Start 7-Day Free Trial',
-                      '₹0',
-                      () async {
-                        Navigator.pop(context);
-                        // Trigger immediate idempotent trial initialization
-                        try {
-                          await FirebaseFunctions.instanceFor(region: 'us-central1')
-                              .httpsCallable('startCandidateFreeTrial')
-                              .call();
-                        } catch (e) {
-                          debugPrint('[SubscriptionTrialBottomSheet] startCandidateFreeTrial error: $e');
-                        }
-                      },
-                      subtitleText: 'No credit card or payment details required',
-                      customOfferTag: 'FREE',
-                    ),
-                  ],
+                  ),
 
                   const SizedBox(height: 16),
                   
@@ -304,9 +250,11 @@ class SubscriptionTrialBottomSheet extends ConsumerWidget {
             size: 20,
           ),
           const SizedBox(width: 12),
-          Text(
-            text,
-            style: TextStyle(fontSize: 14, color: theme.colorScheme.onSurface),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(fontSize: 14, color: theme.colorScheme.onSurface),
+            ),
           ),
         ],
       ),
@@ -334,7 +282,7 @@ class SubscriptionTrialBottomSheet extends ConsumerWidget {
         child: Container(
           decoration: BoxDecoration(
             border: Border.all(
-              color: AppColors.primaryBrand, // Highlighted border for trial
+              color: AppColors.primaryBrand, // Highlighted border for featured plan
               width: 2,
             ),
             color: isDark ? Colors.grey[900] : Colors.white,

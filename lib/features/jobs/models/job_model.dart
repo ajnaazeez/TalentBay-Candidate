@@ -191,6 +191,31 @@ class JobModel {
         ? rawJobId
         : (documentId ?? '');
 
+    DateTime parseDate(dynamic val, {DateTime? fallback}) {
+      if (val is Timestamp) return val.toDate();
+      if (val is DateTime) return val;
+      if (val is int) {
+        return DateTime.fromMillisecondsSinceEpoch(
+          val > 100000000000 ? val : val * 1000,
+        );
+      }
+      if (val is Map) {
+        final sec = val['_seconds'] ?? val['seconds'];
+        final nano = val['_nanoseconds'] ?? val['nanoseconds'] ?? 0;
+        if (sec is int) {
+          return DateTime.fromMillisecondsSinceEpoch(
+            sec * 1000 + (nano is int ? (nano / 1000000).round() : 0),
+          );
+        }
+      }
+      if (val is String) {
+        try {
+          return DateTime.parse(val);
+        } catch (_) {}
+      }
+      return fallback ?? DateTime.now();
+    }
+
     return JobModel(
       jobId: effectiveJobId,
       companyId: map['companyId'] ?? '',
@@ -228,12 +253,13 @@ class JobModel {
       extraQuestions: List<String>.from(map['extraQuestions'] ?? []),
       status: map['status'] ?? 'draft',
       visibility: map['visibility'] ?? 'public',
-      postedAt: (map['postedAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
-      expiresAt:
-          (map['expiresAt'] as Timestamp?)?.toDate() ??
-          DateTime.now().add(const Duration(days: 30)),
-      companyName: companyName,
-      companyLogoUrl: companyLogoUrl,
+      postedAt: parseDate(map['postedAt']),
+      expiresAt: parseDate(
+        map['expiresAt'],
+        fallback: DateTime.now().add(const Duration(days: 30)),
+      ),
+      companyName: companyName ?? (map['companyName']?.toString().trim().isNotEmpty == true ? map['companyName'].toString().trim() : null),
+      companyLogoUrl: companyLogoUrl ?? (map['companyLogoUrl']?.toString().trim().isNotEmpty == true ? map['companyLogoUrl'].toString().trim() : null),
     );
   }
 

@@ -180,6 +180,69 @@ class _ActivityTabState extends ConsumerState<ActivityTab>
                         ],
                       ),
                     ),
+                    if (candidate != null) ...[
+                      const SizedBox(height: 12),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 24),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: candidate.remainingWeeklyApplications == 0
+                                ? (isDark
+                                    ? Colors.amber[900]!.withValues(alpha: 0.2)
+                                    : Colors.amber[50])
+                                : (isDark ? Colors.grey[900]! : Colors.grey[100]!),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: candidate.remainingWeeklyApplications == 0
+                                  ? (isDark
+                                      ? Colors.amber[800]!
+                                      : Colors.amber[300]!)
+                                  : (isDark
+                                      ? Colors.grey[800]!
+                                      : Colors.grey[300]!),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                candidate.remainingWeeklyApplications == 0
+                                    ? Icons.hourglass_empty_rounded
+                                    : Icons.send_outlined,
+                                size: 16,
+                                color: candidate.remainingWeeklyApplications == 0
+                                    ? (isDark
+                                        ? Colors.amber[300]
+                                        : Colors.amber[900])
+                                    : AppColors.primaryBrand,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  candidate.remainingWeeklyApplications == 0
+                                      ? 'Weekly limit reached: 10 of 10 used (0 remaining) · Resets ${candidate.weeklyApplicationsResetAt != null ? "${candidate.weeklyApplicationsResetAt!.day}/${candidate.weeklyApplicationsResetAt!.month}/${candidate.weeklyApplicationsResetAt!.year}" : "next week"}'
+                                      : 'Weekly Applications: ${candidate.effectiveWeeklyApplicationsCount} of 10 used (${candidate.remainingWeeklyApplications} remaining)',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: candidate.remainingWeeklyApplications == 0
+                                        ? (isDark
+                                            ? Colors.amber[300]
+                                            : Colors.amber[900])
+                                        : (isDark
+                                            ? Colors.grey[300]
+                                            : Colors.grey[800]),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 24),
                     // Tab Bar
                     Container(

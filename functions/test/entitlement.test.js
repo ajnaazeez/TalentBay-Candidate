@@ -109,7 +109,7 @@ describe("Backend Entitlement Foundation Unit Tests", () => {
       assert.ok(res.expiresAt instanceof Date);
     });
 
-    test("3. Active 7-day trial returns active_trial", () => {
+    test("3. Discontinued 7-day trial returns no access (hasAccess: false)", () => {
       const data = {
         subscriptionPlanId: "free_trial_7d",
         trialExpiryDate: futureDate,
@@ -117,9 +117,9 @@ describe("Backend Entitlement Foundation Unit Tests", () => {
         isPremium: true,
       };
       const res = evaluateCandidateEntitlementData(data);
-      assert.equal(res.hasAccess, true);
-      assert.equal(res.reason, "active_trial");
-      assert.equal(res.subscriptionStatus, "trial");
+      assert.equal(res.hasAccess, false);
+      assert.equal(res.reason, "expired_trial");
+      assert.equal(res.subscriptionStatus, "expired");
       assert.ok(res.expiresAt instanceof Date);
     });
 
@@ -137,18 +137,32 @@ describe("Backend Entitlement Foundation Unit Tests", () => {
       assert.ok(res.expiresAt instanceof Date);
     });
 
-    test("5. Cancelled paid subscription with unexpired paid date returns no_entitlement", () => {
+    test("5. Cancelled paid subscription with unexpired paid date retains valid_paid access until expiry", () => {
       const data = {
         subscriptionPlanId: "1_month",
         subscriptionExpiryDate: futureDate,
+        subscriptionStatus: "cancelled",
+        isPremium: true,
+      };
+      const res = evaluateCandidateEntitlementData(data);
+      assert.equal(res.hasAccess, true);
+      assert.equal(res.reason, "valid_paid");
+      assert.equal(res.subscriptionStatus, "cancelled");
+      assert.ok(res.expiresAt instanceof Date);
+    });
+
+    test("5b. Cancelled paid subscription with expired paid date is blocked", () => {
+      const data = {
+        subscriptionPlanId: "1_month",
+        subscriptionExpiryDate: pastDate,
         subscriptionStatus: "cancelled",
         isPremium: false,
       };
       const res = evaluateCandidateEntitlementData(data);
       assert.equal(res.hasAccess, false);
-      assert.equal(res.reason, "no_entitlement");
-      assert.equal(res.subscriptionStatus, "cancelled");
-      assert.equal(res.expiresAt, null);
+      assert.equal(res.reason, "expired_paid");
+      assert.equal(res.subscriptionStatus, "expired");
+      assert.ok(res.expiresAt instanceof Date);
     });
 
     test("6. Missing subscription plan ID returns no_entitlement", () => {
@@ -163,7 +177,7 @@ describe("Backend Entitlement Foundation Unit Tests", () => {
       assert.equal(res.subscriptionStatus, "none");
     });
 
-    test("7. Legacy trial plan IDs ('7_days_trial' and 'free_trial_7d') are treated as trial, not paid", () => {
+    test("7. Legacy trial plan IDs ('7_days_trial' and 'free_trial_7d') do not grant paid access", () => {
       const data1 = {
         subscriptionPlanId: "7_days_trial",
         trialExpiryDate: futureDate,
@@ -171,8 +185,8 @@ describe("Backend Entitlement Foundation Unit Tests", () => {
         isPremium: true,
       };
       const res1 = evaluateCandidateEntitlementData(data1);
-      assert.equal(res1.hasAccess, true);
-      assert.equal(res1.reason, "active_trial");
+      assert.equal(res1.hasAccess, false);
+      assert.equal(res1.reason, "expired_trial");
 
       const data2 = {
         subscriptionPlanId: "free_trial_7d",
@@ -181,8 +195,8 @@ describe("Backend Entitlement Foundation Unit Tests", () => {
         isPremium: true,
       };
       const res2 = evaluateCandidateEntitlementData(data2);
-      assert.equal(res2.hasAccess, true);
-      assert.equal(res2.reason, "active_trial");
+      assert.equal(res2.hasAccess, false);
+      assert.equal(res2.reason, "expired_trial");
     });
 
     test("8. Invalid expiry date returns no_entitlement without throwing", () => {
@@ -210,7 +224,7 @@ describe("Backend Entitlement Foundation Unit Tests", () => {
       assert.equal(res.subscriptionStatus, "active");
     });
 
-    test("10. Trial with cancelled status preserves existing behavior (active_trial if trialExpiry > now)", () => {
+    test("10. Trial with cancelled status does not grant access", () => {
       const data = {
         subscriptionPlanId: "free_trial_7d",
         trialExpiryDate: futureDate,
@@ -218,9 +232,8 @@ describe("Backend Entitlement Foundation Unit Tests", () => {
         isPremium: true,
       };
       const res = evaluateCandidateEntitlementData(data);
-      assert.equal(res.hasAccess, true);
-      assert.equal(res.reason, "active_trial");
-      assert.equal(res.subscriptionStatus, "trial");
+      assert.equal(res.hasAccess, false);
+      assert.equal(res.reason, "expired_trial");
     });
 
     test("does not mutate the supplied candidate data", () => {

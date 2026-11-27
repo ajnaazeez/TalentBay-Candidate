@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../../core/utils/phone_utils.dart';
 import '../../candidate/models/profile_sections.dart';
@@ -74,6 +75,51 @@ class CandidateModel {
   final String? appleSubscriptionId;
   final Map<String, dynamic>? latestGeneratedCv;
 
+  // Weekly Job Application Limits (Max 10 applications per 7-day rolling window)
+  final int weeklyApplicationsCount;
+  final DateTime? weeklyApplicationsWindowStart;
+  final DateTime? weeklyApplicationsResetAt;
+  final DateTime? lastApplicationAt;
+
+  // Mock Premium & Tester flags (Completely discontinued)
+  final bool mockPremiumEnabled;
+  final bool isAuthorizedTester;
+
+  /// Returns true if mock premium access is active.
+  /// NOTE: Developer Mock Premium has been completely removed across the ecosystem.
+  bool get isMockPremiumActive => false;
+
+  /// AI Skill Assessment and Career Readiness require genuine active paid Premium.
+  /// Free and 7-day trial candidates do not have access.
+  bool get hasAssessmentAndCareerReadinessAccess => hasActivePaidPremium;
+
+  /// Maximum job applications allowed per week across all candidate accounts.
+  static const int maxWeeklyApplications = 10;
+
+  /// Checks if the candidate's current weekly application window has expired.
+  bool get isWeeklyApplicationWindowExpired {
+    if (weeklyApplicationsResetAt == null) return true;
+    return DateTime.now().isAfter(weeklyApplicationsResetAt!);
+  }
+
+  /// Returns effective count of applications used in current weekly window.
+  /// Automatically resets to 0 if the 7-day window has expired.
+  int get effectiveWeeklyApplicationsCount {
+    if (isWeeklyApplicationWindowExpired) return 0;
+    return weeklyApplicationsCount;
+  }
+
+  /// Returns remaining job applications available for the current week.
+  int get remainingWeeklyApplications {
+    final remaining = maxWeeklyApplications - effectiveWeeklyApplicationsCount;
+    return remaining < 0 ? 0 : remaining;
+  }
+
+  /// Returns true if the candidate has not exhausted their 10 weekly applications.
+  bool get canApplyForWeeklyJob {
+    return remainingWeeklyApplications > 0;
+  }
+
   /// Maximum combined AI Skill Assessment and Career Readiness generations allowed during trial.
   static const int maxTrialAiAttempts = 3;
 
@@ -94,62 +140,30 @@ class CandidateModel {
   }
 
   /// Returns true if the user currently holds an active, unexpired 7-day free trial.
-  /// Invariants:
-  /// 1. If trialExpiryDate exists, it is the authoritative trusted timestamp for the 7-day trial.
-  /// 2. If trialExpiryDate is not set, check if the account holds a trial status or plan with subscriptionExpiryDate.
-  /// 3. Past expiry date always means expired. Missing expiry date never grants trial access.
-  /// 4. Active paid subscribers are never treated as trial.
-  bool get isTrialActive {
-    if (hasActivePaidPremium) return false;
+  /// NOTE: The 7-day free trial system has been discontinued across the TalentBay ecosystem.
+  bool get isTrialActive => false;
 
-    // 1. Authoritative trial timestamp check (matches backend entitlement.ts Precedence 2)
-    if (trialExpiryDate != null) {
-      return trialExpiryDate!.isAfter(DateTime.now());
-    }
-
-    // 2. Alternative trial plan/status check when trialExpiryDate is not yet populated
-    final hasTrialStatusOrPlan = subscriptionStatus == 'trial' ||
-        subscriptionPlanId == '7_days_trial' ||
-        subscriptionPlanId == 'free_trial_7d';
-
-    if (hasTrialStatusOrPlan && subscriptionExpiryDate != null) {
-      return subscriptionExpiryDate!.isAfter(DateTime.now());
-    }
-
-    return false;
-  }
-
-  /// Returns true if the user holds an active, verified paid Premium subscription.
-  /// Free accounts, 7-day free trials, and expired subscriptions return false.
+  /// Returns true if the user holds a genuine, backend-verified active paid Premium subscription.
+  /// Free accounts, previous 7-day trials, expired subscriptions, and invalid dates return false.
+  /// Cancelled subscriptions return true until their already-paid expiry date.
   bool get hasActivePaidPremium {
-    if (!isPremium) return false;
-    // An active free trial must NOT be treated as an active Premium subscription for AI CV access.
-    if (subscriptionStatus == 'trial') return false;
-    if (subscriptionPlanId == '7_days_trial' ||
-        subscriptionPlanId == 'free_trial_7d') {
-      return false;
-    }
-    if (subscriptionStatus == 'expired' ||
-        subscriptionStatus == 'none' ||
-        subscriptionStatus == 'cancelled') {
-      return false;
-    }
-    if (subscriptionExpiryDate != null &&
-        subscriptionExpiryDate!.isBefore(DateTime.now())) {
+    // 1. A genuine subscription MUST have an unexpired expiry date
+    if (subscriptionExpiryDate == null) return false;
+    if (!subscriptionExpiryDate!.isAfter(DateTime.now())) return false;
+
+    // 2. Must have a genuine paid plan ID (not trial)
+    final planId = (subscriptionPlanId ?? '').trim().toLowerCase();
+    if (planId.isEmpty || planId == '7_days_trial' || planId == 'free_trial_7d') {
       return false;
     }
 
-    // If candidate has an active unexpired trialExpiryDate and has NOT purchased an explicit paid plan:
-    final planId = (subscriptionPlanId ?? '').trim();
-    final isExplicitPaidPlan = planId.isNotEmpty &&
-        planId != '7_days_trial' &&
-        planId != 'free_trial_7d';
-    if (!isExplicitPaidPlan &&
-        trialExpiryDate != null &&
-        trialExpiryDate!.isAfter(DateTime.now())) {
+    // 3. Status must not be expired, none, or trial
+    final status = (subscriptionStatus ?? '').trim().toLowerCase();
+    if (status == 'expired' || status == 'none' || status == 'trial') {
       return false;
     }
 
+    // 4. Cancelled status retains access until subscriptionExpiryDate (already verified above)
     return true;
   }
 
@@ -198,6 +212,12 @@ class CandidateModel {
     this.trialAiUsageCount = 0,
     this.appleSubscriptionId,
     this.latestGeneratedCv,
+    this.weeklyApplicationsCount = 0,
+    this.weeklyApplicationsWindowStart,
+    this.weeklyApplicationsResetAt,
+    this.lastApplicationAt,
+    this.mockPremiumEnabled = false,
+    this.isAuthorizedTester = false,
   });
 
   Map<String, dynamic> toMap() {
@@ -251,6 +271,17 @@ class CandidateModel {
       if (appleSubscriptionId != null)
         'appleSubscriptionId': appleSubscriptionId,
       if (latestGeneratedCv != null) 'latestGeneratedCv': latestGeneratedCv,
+      'weeklyApplicationsCount': weeklyApplicationsCount,
+      if (weeklyApplicationsWindowStart != null)
+        'weeklyApplicationsWindowStart':
+            weeklyApplicationsWindowStart!.toIso8601String(),
+      if (weeklyApplicationsResetAt != null)
+        'weeklyApplicationsResetAt':
+            weeklyApplicationsResetAt!.toIso8601String(),
+      if (lastApplicationAt != null)
+        'lastApplicationAt': lastApplicationAt!.toIso8601String(),
+      'mockPremiumEnabled': mockPremiumEnabled,
+      'isAuthorizedTester': isAuthorizedTester,
     };
   }
 
@@ -397,6 +428,20 @@ class CandidateModel {
       latestGeneratedCv: (map['latestGeneratedCv'] is Map)
           ? Map<String, dynamic>.from(map['latestGeneratedCv'] as Map)
           : null,
+      weeklyApplicationsCount: (map['weeklyApplicationsCount'] is num)
+          ? (map['weeklyApplicationsCount'] as num).toInt()
+          : 0,
+      weeklyApplicationsWindowStart:
+          parseNullableDate(map['weeklyApplicationsWindowStart']),
+      weeklyApplicationsResetAt:
+          parseNullableDate(map['weeklyApplicationsResetAt']),
+      lastApplicationAt: parseNullableDate(map['lastApplicationAt']),
+      mockPremiumEnabled: map['mockPremiumEnabled'] is bool
+          ? map['mockPremiumEnabled'] as bool
+          : false,
+      isAuthorizedTester: map['isAuthorizedTester'] is bool
+          ? map['isAuthorizedTester'] as bool
+          : false,
     );
   }
 
@@ -445,6 +490,12 @@ class CandidateModel {
     int? trialAiUsageCount,
     String? appleSubscriptionId,
     Map<String, dynamic>? latestGeneratedCv,
+    int? weeklyApplicationsCount,
+    DateTime? weeklyApplicationsWindowStart,
+    DateTime? weeklyApplicationsResetAt,
+    DateTime? lastApplicationAt,
+    bool? mockPremiumEnabled,
+    bool? isAuthorizedTester,
   }) {
     return CandidateModel(
       uid: uid ?? this.uid,
@@ -493,6 +544,15 @@ class CandidateModel {
       trialAiUsageCount: trialAiUsageCount ?? this.trialAiUsageCount,
       appleSubscriptionId: appleSubscriptionId ?? this.appleSubscriptionId,
       latestGeneratedCv: latestGeneratedCv ?? this.latestGeneratedCv,
+      weeklyApplicationsCount:
+          weeklyApplicationsCount ?? this.weeklyApplicationsCount,
+      weeklyApplicationsWindowStart:
+          weeklyApplicationsWindowStart ?? this.weeklyApplicationsWindowStart,
+      weeklyApplicationsResetAt:
+          weeklyApplicationsResetAt ?? this.weeklyApplicationsResetAt,
+      lastApplicationAt: lastApplicationAt ?? this.lastApplicationAt,
+      mockPremiumEnabled: mockPremiumEnabled ?? this.mockPremiumEnabled,
+      isAuthorizedTester: isAuthorizedTester ?? this.isAuthorizedTester,
     );
   }
 }

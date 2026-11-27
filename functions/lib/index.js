@@ -494,10 +494,10 @@ exports.enhanceText = (0, https_1.onCall)({ secrets: ["GEMINI_API_KEY"], region:
         if (!isCandidate) {
             throw new https_1.HttpsError("permission-denied", "Candidate profile not found or unauthorized.");
         }
-        // 2b. Entitlement Verification (Subscription or Active 7-Day Trial)
+        // 2b. Entitlement Verification (Paid Subscription Required)
         const entitlement = await (0, entitlement_1.verifyCandidateEntitlement)(userId, db);
         if (!entitlement.hasAccess) {
-            throw new https_1.HttpsError("permission-denied", "An active subscription or free trial is required to enhance profile descriptions.");
+            throw new https_1.HttpsError("permission-denied", "An active subscription is required to enhance profile descriptions.");
         }
         // 3. Payload and Input Validation
         const data = request.data;
@@ -1367,6 +1367,13 @@ const SUBSCRIPTION_PLANS = [
     },
     // Legacy / Recruiter compatibility plans
     {
+        id: "trial_90_days_1_rupee",
+        name: "Trial (90 Days)",
+        price: 1,
+        amountPaise: 100,
+        durationDays: 90,
+    },
+    {
         id: "trial_60_days_1_rupee",
         name: "Trial (60 Days)",
         price: 1,
@@ -1415,7 +1422,7 @@ exports.createRazorpayOrder = (0, https_1.onCall)({ region: "us-central1" }, asy
         throw new https_1.HttpsError("not-found", `Invalid subscription plan: ${planId}`);
     }
     // 2. Trial Plan Eligibility Verification
-    if (plan.id === "trial_60_days_1_rupee") {
+    if (plan.id === "trial_90_days_1_rupee" || plan.id === "trial_60_days_1_rupee") {
         const recruiterDoc = await db.collection("recruiters").doc(uid).get();
         if (recruiterDoc.exists) {
             const rData = recruiterDoc.data();
@@ -1424,8 +1431,8 @@ exports.createRazorpayOrder = (0, https_1.onCall)({ region: "us-central1" }, asy
             }
         }
     }
-    else if (plan.id === "7_days_trial") {
-        throw new https_1.HttpsError("failed-precondition", "The ₹1 trial offer has been retired. New eligible candidate accounts receive a 7-day free trial automatically.");
+    else if (plan.id === "7_days_trial" || plan.id === "free_trial_7d") {
+        throw new https_1.HttpsError("failed-precondition", "The 7-day free trial has been discontinued. All candidates receive 10 free job applications per week.");
     }
     // 3. Razorpay Secrets Validation
     const keyId = process.env.RAZORPAY_KEY_ID || "rzp_live_TdPCKnpedQNEW6";
@@ -2947,32 +2954,28 @@ exports.getCareerReadinessGuidance = (0, https_1.onCall)({ secrets: ["GEMINI_API
 });
 /**
  * onCandidateCreated (us-central1)
- * Automatically initializes an atomic 7-day free trial when a candidate profile is created.
- * Idempotent: duplicate triggers or retries will NEVER extend or restart the trial.
+ * Triggers when a new candidate profile is created in Firestore.
+ * Note: The 7-day free trial is discontinued. All candidates receive 10 free job applications per week.
  */
 exports.onCandidateCreated = (0, firestore_1.onDocumentCreated)({ document: "candidates/{candidateId}", region: "us-central1" }, async (event) => {
     const candidateId = event.params.candidateId;
     if (!candidateId)
         return;
-    try {
-        const result = await (0, entitlement_1.grantInitialTrial)(candidateId, db);
-        console.log(`[onCandidateCreated] Trial evaluation for candidate ${candidateId}:`, result);
-    }
-    catch (err) {
-        console.error(`[onCandidateCreated] Error granting trial for candidate ${candidateId}:`, err);
-    }
+    console.log(`[onCandidateCreated] Candidate profile initialized: ${candidateId}`);
 });
 /**
  * startCandidateFreeTrial (us-central1)
- * Idempotent callable endpoint for candidates to ensure immediate trial initialization.
- * Concurrency-safe: duplicate calls are strict no-ops.
+ * Legacy callable endpoint for trial initialization.
+ * The 7-day free trial has been discontinued across the TalentBay ecosystem.
  */
 exports.startCandidateFreeTrial = (0, https_1.onCall)({ region: "us-central1" }, async (request) => {
     if (!request.auth || !request.auth.uid) {
-        throw new https_1.HttpsError("unauthenticated", "You must be signed in to initialize a trial.");
+        throw new https_1.HttpsError("unauthenticated", "You must be signed in.");
     }
-    const result = await (0, entitlement_1.grantInitialTrial)(request.auth.uid, db);
-    return result;
+    return {
+        success: false,
+        message: "The 7-day free trial has been discontinued. All candidates receive 10 free job applications per week.",
+    };
 });
 /**
  * Authoritatively collects valid applications for a company across its jobs.
@@ -3242,4 +3245,5 @@ exports.onJobWritten = (0, firestore_1.onDocumentWritten)({ document: "jobs/{job
     }
 });
 __exportStar(require("./ai_cv"), exports);
+__exportStar(require("./job_applications"), exports);
 //# sourceMappingURL=index.js.map

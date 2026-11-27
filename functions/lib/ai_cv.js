@@ -3,7 +3,6 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.generateCvSection = exports.generateAiCv = void 0;
 const admin = require("firebase-admin");
 const https_1 = require("firebase-functions/v2/https");
-const entitlement_1 = require("./entitlement");
 /**
  * ============================================================================
  * AI CV CREATION (ATS-FRIENDLY)
@@ -37,11 +36,8 @@ exports.generateAiCv = (0, https_1.onCall)({ secrets: ["GEMINI_API_KEY"], region
         if (!isCandidate) {
             throw new https_1.HttpsError("permission-denied", "Candidate profile not found or unauthorized.");
         }
-        // 2b. Entitlement Verification (Paid Subscription or Active Free Trial required for AI CV)
-        const entitlement = await (0, entitlement_1.verifyCandidateEntitlement)(userId, db);
-        if (!entitlement.hasAccess) {
-            throw new https_1.HttpsError("permission-denied", "An active subscription or free trial is required to generate AI CVs.");
-        }
+        // 2b. Entitlement Verification: All verified candidates can generate ATS CVs
+        // Watermarking, saving, and clean download restrictions are enforced at presentation/export.
         // 3. Payload Validation
         const data = request.data;
         if (!data || !data.candidateProfile) {
@@ -272,14 +268,9 @@ exports.generateCvSection = (0, https_1.onCall)({ secrets: ["GEMINI_API_KEY"], r
     if (!request.auth) {
         throw new https_1.HttpsError("unauthenticated", "You must be signed in to regenerate a CV section.");
     }
-    const userId = request.auth.uid;
-    const db = admin.firestore();
     try {
-        // Entitlement Verification (Paid Subscription or Active Free Trial required for regenerating sections)
-        const entitlement = await (0, entitlement_1.verifyCandidateEntitlement)(userId, db);
-        if (!entitlement.hasAccess) {
-            throw new https_1.HttpsError("permission-denied", "An active subscription or free trial is required to regenerate CV sections.");
-        }
+        // Entitlement Verification: All verified candidates can regenerate CV sections
+        // Watermarking, saving, and clean download restrictions are enforced at presentation/export.
         const data = request.data;
         if (!data || !data.section) {
             throw new https_1.HttpsError("invalid-argument", "Missing section in request payload.");

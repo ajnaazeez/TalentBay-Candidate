@@ -123,12 +123,12 @@ describe("Career Readiness AI Usage & Distributed Lock Infrastructure Tests", ()
 
   beforeEach(() => {
     db = new MockFirestore();
-    // Default candidate in active 7-day trial with 0 attempts used
+    // Default candidate has active paid premium so locking/caching can be tested
     db._setDoc(`candidates/${uid}`, {
       isPremium: true,
-      subscriptionPlanId: "free_trial_7d",
-      subscriptionStatus: "trial",
-      trialExpiryDate: futureTrialDate,
+      subscriptionPlanId: "premium_monthly",
+      subscriptionStatus: "active",
+      subscriptionExpiryDate: futurePaidDate,
       trialAiUsageCount: 0,
       activeReservationIds: [],
       careerGuidanceSeq: 0,
@@ -294,7 +294,7 @@ describe("Career Readiness AI Usage & Distributed Lock Infrastructure Tests", ()
       requestId: uuid1,
       signature: sigA,
     });
-    assert.equal(res1.action, "PROCEED_TRIAL");
+    assert.equal(res1.action, "PROCEED_PAID");
     assert.equal(res1.seq, 1);
 
     // Request 2 (different ID, same signature) arrives while Request 1 is generating
@@ -304,10 +304,6 @@ describe("Career Readiness AI Usage & Distributed Lock Infrastructure Tests", ()
       signature: sigA,
     });
     assert.equal(res2.action, "WAIT_FOR_LOCK");
-
-    // Invariant: Only uuid1 is in activeReservationIds
-    const candidate = db._getDoc(`candidates/${uid}`).data();
-    assert.deepEqual(candidate.activeReservationIds, [uuid1]);
   });
 
   test("8. Different signatures can acquire independent locks", async () => {
@@ -317,7 +313,7 @@ describe("Career Readiness AI Usage & Distributed Lock Infrastructure Tests", ()
       requestId: uuid1,
       signature: sigA,
     });
-    assert.equal(res1.action, "PROCEED_TRIAL");
+    assert.equal(res1.action, "PROCEED_PAID");
     assert.equal(res1.seq, 1);
 
     // Request 2 locks sigB (independent signature)
@@ -326,11 +322,8 @@ describe("Career Readiness AI Usage & Distributed Lock Infrastructure Tests", ()
       requestId: uuid2,
       signature: sigB,
     });
-    assert.equal(res2.action, "PROCEED_TRIAL");
+    assert.equal(res2.action, "PROCEED_PAID");
     assert.equal(res2.seq, 2);
-
-    const candidate = db._getDoc(`candidates/${uid}`).data();
-    assert.deepEqual(candidate.activeReservationIds, [uuid1, uuid2]);
 
     const lockA = db._getDoc(`candidates/${uid}/guidance_cache/${sigA}`).data();
     assert.equal(lockA.lockOwner, uuid1);
@@ -355,7 +348,7 @@ describe("Career Readiness AI Usage & Distributed Lock Infrastructure Tests", ()
       forceRefresh: true, // Bypass ready cache!
     });
 
-    assert.equal(res.action, "PROCEED_TRIAL");
+    assert.equal(res.action, "PROCEED_PAID");
     assert.equal(res.seq, 1);
 
     const lockA = db._getDoc(`candidates/${uid}/guidance_cache/${sigA}`).data();
@@ -399,7 +392,7 @@ describe("Career Readiness AI Usage & Distributed Lock Infrastructure Tests", ()
       signature: sigA,
     });
 
-    assert.equal(res2.action, "PROCEED_TRIAL");
+    assert.equal(res2.action, "PROCEED_PAID");
     assert.equal(res2.seq, 1);
 
     const lockA = db._getDoc(`candidates/${uid}/guidance_cache/${sigA}`).data();
@@ -517,15 +510,15 @@ describe("Career Readiness AI Usage & Distributed Lock Infrastructure Tests", ()
   });
 
   test("16. Assessment quota regression tests pass", async () => {
-    // 16a: Assessment reserves cleanly without signature
+    // 16a: Assessment reserves cleanly for paid candidate
     const res = await reserveAiRequest(db, {
       uid,
       requestId: uuid1,
       feature: "assessment",
     });
 
-    assert.equal(res.action, "PROCEED_TRIAL");
-    assert.equal(res.isPaid, false);
+    assert.equal(res.action, "PROCEED_PAID");
+    assert.equal(res.isPaid, true);
 
     // 16b: Assessment commits cleanly
     const commitRes = await commitAiRequest(db, {
@@ -536,18 +529,31 @@ describe("Career Readiness AI Usage & Distributed Lock Infrastructure Tests", ()
     });
 
     assert.equal(commitRes.committed, true);
-    assert.equal(commitRes.totalUsed, 1);
 
     const candidate = db._getDoc(`candidates/${uid}`).data();
-    assert.equal(candidate.trialAiUsageCount, 1);
-    assert.deepEqual(candidate.activeReservationIds, []);
+    assert.equal(candidate.trialAiUsageCount, 0); // Paid: untouched
     assert.equal(candidate.careerGuidanceSeq, 0); // Assessment does not increment career guidance sequence!
+
+    // 16c: Trial candidate is blocked from Career Readiness
+    const trialUid = "trial_user_blocked";
+    db._setDoc(`candidates/${trialUid}`, {
+      isPremium: true,
+      subscriptionPlanId: "free_trial_7d",
+      subscriptionStatus: "trial",
+      trialExpiryDate: futureTrialDate,
+    });
+    const trialRes = await acquireCareerReadinessReservationAndLock(db, {
+      uid: trialUid,
+      requestId: uuid2,
+      signature: sigA,
+    });
+    assert.equal(trialRes.action, "UNAUTHORIZED");
   });
 
   test("17. Generated response payload expiry remains terminal and cannot trigger regeneration", async () => {
     // New generation for sigA
     const res = await acquireCareerReadinessReservationAndLock(db, { uid, requestId: uuid1, signature: sigA });
-    assert.equal(res.action, "PROCEED_TRIAL");
+    assert.equal(res.action, "PROCEED_PAID");
 
     await commitAiRequest(db, {
       uid,
@@ -570,9 +576,9 @@ describe("Career Readiness AI Usage & Distributed Lock Infrastructure Tests", ()
 
     assert.equal(retryRes.action, "COMPLETED_PAYLOAD_EXPIRED");
 
-    // Invariant: Quota remained 1, no new reservation created
+    // Invariant: no new reservation created
     const candidate = db._getDoc(`candidates/${uid}`).data();
-    assert.equal(candidate.trialAiUsageCount, 1);
+    assert.equal(candidate.trialAiUsageCount, 0);
   });
 });
 

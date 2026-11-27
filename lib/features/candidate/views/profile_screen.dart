@@ -647,7 +647,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
         ),
 
         const SizedBox(height: 12),
-        if (candidate.isPremium) ...[
+        if (candidate.hasActivePaidPremium) ...[
           GestureDetector(
             onTap: () => SubscriptionPromptDialog.show(context),
             child: Container(
@@ -678,7 +678,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
             onPressed: () => SubscriptionPromptDialog.show(context),
             icon: const Icon(Icons.card_membership, size: 14),
             label: const Text(
-              'View Subscription Plans',
+              'View Platform Fee Plans',
               style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
             ),
             style: TextButton.styleFrom(
@@ -1513,7 +1513,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final primaryColor = isDark ? AppColors.primaryDark : AppColors.primaryLight;
     final hasPremium = candidate.hasActivePaidPremium;
-    final canCreateCv = candidate.hasActivePaidPremium || candidate.isTrialActive;
+    const canCreateCv = true;
     final aiCvState = ref.watch(aiCvControllerProvider);
     final savedCv = aiCvState.latestSavedCv ??
         (candidate.latestGeneratedCv != null
@@ -1679,15 +1679,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                             ),
                           ),
                           onPressed: () {
-                            if (!candidate.hasActivePaidPremium && !candidate.isTrialActive) {
-                              SubscriptionPromptDialog.show(
-                                context,
-                                customTitle: 'AI CV CREATION (PREMIUM)',
-                                customMessage:
-                                    'AI CV Creation is an exclusive Premium feature. Upgrade to Premium to generate ATS-optimized resumes.',
-                              );
-                              return;
-                            }
                             Navigator.of(context).push(
                               MaterialPageRoute(
                                 builder: (context) => ResumePdfViewerScreen(
@@ -1699,15 +1690,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                                   ),
                                   allowExport: candidate.hasActivePaidPremium,
                                   onEdit: () {
-                                    if (!candidate.hasActivePaidPremium && !candidate.isTrialActive) {
-                                      SubscriptionPromptDialog.show(
-                                        context,
-                                        customTitle: 'AI CV CREATION (PREMIUM)',
-                                        customMessage:
-                                            'AI CV Creation is an exclusive Premium feature. Upgrade to Premium to generate ATS-optimized resumes.',
-                                      );
-                                      return;
-                                    }
                                     ref.read(aiCvControllerProvider.notifier).setCurrentCv(savedCv);
                                     context.push('/ai-cv-creation');
                                   },
@@ -1791,15 +1773,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                             ),
                           ),
                           onPressed: () {
-                            if (!candidate.hasActivePaidPremium && !candidate.isTrialActive) {
-                              SubscriptionPromptDialog.show(
-                                context,
-                                customTitle: 'AI CV CREATION (PREMIUM)',
-                                customMessage:
-                                    'AI CV Creation is an exclusive Premium feature. Upgrade to Premium to generate ATS-optimized resumes.',
-                              );
-                              return;
-                            }
                             ref.read(aiCvControllerProvider.notifier).setCurrentCv(savedCv);
                             context.push('/ai-cv-creation');
                           },

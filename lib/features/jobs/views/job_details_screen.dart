@@ -8,7 +8,6 @@ import '../models/job_application_model.dart';
 import '../repositories/job_repository.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:talentbay_candidate/features/payment/views/subscription_prompt_dialog.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../home/views/widgets/job_card.dart';
 
@@ -40,8 +39,19 @@ class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
     }
 
     final candidate = ref.read(candidateControllerProvider).value;
-    if (candidate != null && !candidate.isPremium) {
-      SubscriptionPromptDialog.show(context);
+    if (candidate != null && !candidate.canApplyForWeeklyJob) {
+      final resetDate = candidate.weeklyApplicationsResetAt;
+      final formattedReset = resetDate != null
+          ? '${resetDate.day}/${resetDate.month}/${resetDate.year}'
+          : 'next week';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Weekly limit reached (10/10 applications used). Resets on $formattedReset.',
+          ),
+          backgroundColor: Colors.amber[900],
+        ),
+      );
       return;
     }
 
@@ -94,8 +104,15 @@ class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
       }
     } catch (e) {
       if (mounted) {
+        String msg = e.toString();
+        if (msg.startsWith('Exception: ')) {
+          msg = msg.substring('Exception: '.length);
+        }
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to apply: ${e.toString()}')),
+          SnackBar(
+            content: Text(msg),
+            backgroundColor: Colors.red.shade800,
+          ),
         );
       }
     } finally {
@@ -473,10 +490,16 @@ class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
             final hasActuallyBeenInvited = application != null && status == 'invited';
             final isUnauthenticated = candidateId.isEmpty && FirebaseAuth.instance.currentUser == null;
 
+            final candidate = candidateState.value;
+            final usedApps = candidate?.effectiveWeeklyApplicationsCount ?? 0;
+            final remainingApps = candidate?.remainingWeeklyApplications ?? 10;
+            final isWeeklyLimitReached = candidate != null && !candidate.canApplyForWeeklyJob;
+
             final canApply =
                 candidateId.isNotEmpty &&
                 !hasActuallyApplied &&
-                !_isApplying;
+                !_isApplying &&
+                (!isWeeklyLimitReached || hasActuallyBeenInvited);
 
             Color buttonColor = AppColors.primaryBrand;
             Color textColor = Colors.white;
@@ -495,78 +518,140 @@ class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
               buttonColor = isDark ? Colors.grey[900]! : Colors.grey[300]!;
               textColor = isDark ? Colors.grey[600]! : Colors.grey[500]!;
               buttonText = 'APPLIED';
+            } else if (isWeeklyLimitReached) {
+              buttonColor = isDark ? Colors.grey[900]! : Colors.grey[300]!;
+              textColor = isDark ? Colors.grey[600]! : Colors.grey[500]!;
+              buttonText = 'LIMIT REACHED (10/10)';
             } else if (isWaiting && candidateId.isEmpty) {
               buttonColor = isDark ? Colors.grey[900]! : Colors.grey[300]!;
               textColor = isDark ? Colors.grey[600]! : Colors.grey[500]!;
               buttonText = 'LOADING...';
             }
 
-            return Row(
+            final resetDate = candidate?.weeklyApplicationsResetAt;
+            final formattedReset = resetDate != null
+                ? '${resetDate.day}/${resetDate.month}/${resetDate.year}'
+                : 'next week';
+
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SizedBox(
-                  height: 56,
-                  child: OutlinedButton.icon(
-                    onPressed: () =>
-                        context.push('/career-readiness?jobId=${job.jobId}'),
-                    icon: const Icon(Icons.school_outlined, size: 18),
-                    label: const Text(
-                      'PREPARE',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.0,
+                if (candidateId.isNotEmpty && !hasActuallyApplied)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: isWeeklyLimitReached
+                            ? (isDark ? Colors.amber[900]!.withValues(alpha: 0.2) : Colors.amber[50])
+                            : (isDark ? Colors.grey[900]! : Colors.grey[100]!),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: isWeeklyLimitReached
+                              ? (isDark ? Colors.amber[800]! : Colors.amber[300]!)
+                              : (isDark ? Colors.grey[800]! : Colors.grey[300]!),
+                          width: 1,
+                        ),
                       ),
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: isDark ? Colors.white : Colors.black,
-                      side: BorderSide(
-                        color: isDark ? Colors.grey[700]! : Colors.black,
-                      ),
-                      shape: const RoundedRectangleBorder(
-                        borderRadius: BorderRadius.zero,
-                      ),
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: SizedBox(
-                    height: 56,
-                    child: ElevatedButton(
-                      onPressed: canApply
-                          ? () => _applyToJob(job, candidateId)
-                          : null,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: buttonColor,
-                        foregroundColor: textColor,
-                        disabledBackgroundColor: buttonColor,
-                        disabledForegroundColor: textColor,
-                        elevation: 0,
-                        shape: const RoundedRectangleBorder(
-                          borderRadius: BorderRadius.zero,
-                        ), // Sharp
-                        padding: EdgeInsets.zero,
-                      ),
-                      child: _isApplying || (isWaiting && candidateId.isNotEmpty)
-                          ? SizedBox(
-                              height: 20,
-                              width: 20,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: isWaiting ? Colors.grey : Colors.white,
-                              ),
-                            )
-                          : Text(
-                              buttonText,
-                              style: const TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 1.5,
+                      child: Row(
+                        children: [
+                          Icon(
+                            isWeeklyLimitReached
+                                ? Icons.hourglass_empty_rounded
+                                : Icons.assignment_outlined,
+                            size: 14,
+                            color: isWeeklyLimitReached
+                                ? (isDark ? Colors.amber[300] : Colors.amber[900])
+                                : AppColors.primaryBrand,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              isWeeklyLimitReached
+                                  ? 'Weekly limit reached: 10 of 10 used (0 remaining). Resets $formattedReset'
+                                  : 'Weekly Applications: $usedApps of 10 used ($remainingApps remaining)',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: isWeeklyLimitReached
+                                    ? (isDark ? Colors.amber[300] : Colors.amber[900])
+                                    : (isDark ? Colors.grey[300] : Colors.grey[800]),
                               ),
                             ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
+                Row(
+                  children: [
+                    SizedBox(
+                      height: 56,
+                      child: OutlinedButton.icon(
+                        onPressed: () =>
+                            context.push('/career-readiness?jobId=${job.jobId}'),
+                        icon: const Icon(Icons.school_outlined, size: 18),
+                        label: const Text(
+                          'PREPARE',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 1.0,
+                          ),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: isDark ? Colors.white : Colors.black,
+                          side: BorderSide(
+                            color: isDark ? Colors.grey[700]! : Colors.black,
+                          ),
+                          shape: const RoundedRectangleBorder(
+                            borderRadius: BorderRadius.zero,
+                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: SizedBox(
+                        height: 56,
+                        child: ElevatedButton(
+                          onPressed: canApply
+                              ? () => _applyToJob(job, candidateId)
+                              : null,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: buttonColor,
+                            foregroundColor: textColor,
+                            disabledBackgroundColor: buttonColor,
+                            disabledForegroundColor: textColor,
+                            elevation: 0,
+                            shape: const RoundedRectangleBorder(
+                              borderRadius: BorderRadius.zero,
+                            ), // Sharp
+                            padding: EdgeInsets.zero,
+                          ),
+                          child: _isApplying || (isWaiting && candidateId.isNotEmpty)
+                              ? SizedBox(
+                                  height: 20,
+                                  width: 20,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: isWaiting ? Colors.grey : Colors.white,
+                                  ),
+                                )
+                              : Text(
+                                  buttonText,
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 1.5,
+                                  ),
+                                ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             );

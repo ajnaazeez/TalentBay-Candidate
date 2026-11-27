@@ -17,14 +17,6 @@ class AuthRepository {
 
   AuthRepository(this._auth, this._firestore);
 
-  Future<void> _autoInitializeFreeTrial() async {
-    try {
-      await _functions.httpsCallable('startCandidateFreeTrial').call();
-    } catch (e) {
-      debugPrint('[AuthRepository] Auto startCandidateFreeTrial notice: $e');
-    }
-  }
-
   Stream<User?> get authStateChanges => _auth.authStateChanges();
 
   Future<UserCredential> signInWithEmail(String email, String password) async {
@@ -95,7 +87,6 @@ class AuthRepository {
             .collection('candidates')
             .doc(user.uid)
             .set(candidate.toMap());
-        await _autoInitializeFreeTrial();
       } else {
         // If candidate doc exists but has missing phone number or names, update them safely
         final data = candidateDoc.data()!;
@@ -212,9 +203,6 @@ class AuthRepository {
         userData,
         SetOptions(merge: true),
       );
-      if (candidateDoc.data() == null) {
-        await _autoInitializeFreeTrial();
-      }
     }
   }
 
@@ -346,7 +334,6 @@ class AuthRepository {
       await _firestore.collection('users').doc(userCredential.user!.uid).set(
             userData,
           );
-      await _autoInitializeFreeTrial();
     } catch (e) {
       rethrow;
     }

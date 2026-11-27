@@ -33,36 +33,33 @@ void main() {
       );
     }
 
-    test('1. New eligible trial user: 0 uses consumed, 3 remaining, not exhausted', () {
+    test('1. Candidate with trial fields: isTrialActive is false and trial quota is exhausted (trial discontinued)', () {
       final cand = buildCandidate(trialAiUsageCount: 0);
 
-      expect(cand.isTrialActive, isTrue);
+      expect(cand.isTrialActive, isFalse);
       expect(cand.hasActivePaidPremium, isFalse);
       expect(cand.trialAiUsageCount, equals(0));
-      expect(cand.remainingTrialAiAttempts, equals(3));
-      expect(cand.hasExhaustedTrialAiQuota, isFalse);
+      expect(cand.hasExhaustedTrialAiQuota, isTrue);
     });
 
-    test('2. First successful use: 1 use consumed, 2 remaining, not exhausted', () {
+    test('2. First use recorded: isTrialActive is false and quota is exhausted', () {
       final cand = buildCandidate(trialAiUsageCount: 1);
 
-      expect(cand.isTrialActive, isTrue);
-      expect(cand.remainingTrialAiAttempts, equals(2));
-      expect(cand.hasExhaustedTrialAiQuota, isFalse);
+      expect(cand.isTrialActive, isFalse);
+      expect(cand.hasExhaustedTrialAiQuota, isTrue);
     });
 
-    test('3. Second successful use: 2 uses consumed, 1 remaining, not exhausted', () {
+    test('3. Second use recorded: isTrialActive is false and quota is exhausted', () {
       final cand = buildCandidate(trialAiUsageCount: 2);
 
-      expect(cand.isTrialActive, isTrue);
-      expect(cand.remainingTrialAiAttempts, equals(1));
-      expect(cand.hasExhaustedTrialAiQuota, isFalse);
+      expect(cand.isTrialActive, isFalse);
+      expect(cand.hasExhaustedTrialAiQuota, isTrue);
     });
 
-    test('4. Third successful use: 3 uses consumed, 0 remaining, quota exhausted', () {
+    test('4. Third use recorded: isTrialActive is false and quota exhausted', () {
       final cand = buildCandidate(trialAiUsageCount: 3);
 
-      expect(cand.isTrialActive, isTrue);
+      expect(cand.isTrialActive, isFalse);
       expect(cand.remainingTrialAiAttempts, equals(0));
       expect(cand.hasExhaustedTrialAiQuota, isTrue);
     });
@@ -70,27 +67,19 @@ void main() {
     test('5. Attempt beyond limit: 4 uses, remaining clamped to 0, quota exhausted', () {
       final cand = buildCandidate(trialAiUsageCount: 4);
 
-      expect(cand.isTrialActive, isTrue);
+      expect(cand.isTrialActive, isFalse);
       expect(cand.remainingTrialAiAttempts, equals(0));
       expect(cand.hasExhaustedTrialAiQuota, isTrue);
     });
 
-    test('6. Shared counter invariant: 2 Assessments + 1 Career Readiness = 3 total', () {
-      // Step 1: Start trial
+    test('6. Inactive trial counter: non-premium candidates always evaluate as exhausted', () {
       var cand = buildCandidate(trialAiUsageCount: 0);
-      expect(cand.remainingTrialAiAttempts, equals(3));
+      expect(cand.hasExhaustedTrialAiQuota, isTrue);
 
-      // Step 2: Assessment 1 completed
       cand = cand.copyWith(trialAiUsageCount: 1);
-      expect(cand.remainingTrialAiAttempts, equals(2));
+      expect(cand.hasExhaustedTrialAiQuota, isTrue);
 
-      // Step 3: Assessment 2 completed
-      cand = cand.copyWith(trialAiUsageCount: 2);
-      expect(cand.remainingTrialAiAttempts, equals(1));
-
-      // Step 4: Career Readiness completed
       cand = cand.copyWith(trialAiUsageCount: 3);
-      expect(cand.remainingTrialAiAttempts, equals(0));
       expect(cand.hasExhaustedTrialAiQuota, isTrue);
     });
 
@@ -155,7 +144,7 @@ void main() {
       final restored = CandidateModel.fromMap(map, uid: cand.uid);
       expect(restored.trialAiUsageCount, equals(2));
       expect(restored.remainingTrialAiAttempts, equals(1));
-      expect(restored.hasExhaustedTrialAiQuota, isFalse);
+      expect(restored.hasExhaustedTrialAiQuota, isTrue);
     });
 
     test('11. Deserialization defaults missing trialAiUsageCount to 0', () {

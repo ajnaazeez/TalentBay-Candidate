@@ -12,7 +12,14 @@ void main() {
       expect(adUnitId.startsWith('ca-app-pub-3940256099942544/'), isTrue);
     });
 
-    test('AndroidManifest.xml contains valid AdMob App ID and AD_ID permission', () {
+    test('AdBannerWidget.describeAdError decodes AdMob error codes correctly', () {
+      expect(AdBannerWidget.describeAdError(0), contains('ERROR_CODE_INTERNAL_ERROR'));
+      expect(AdBannerWidget.describeAdError(1), contains('ERROR_CODE_INVALID_REQUEST'));
+      expect(AdBannerWidget.describeAdError(2), contains('ERROR_CODE_NETWORK_ERROR'));
+      expect(AdBannerWidget.describeAdError(3), contains('ERROR_CODE_NO_FILL'));
+    });
+
+    test('AndroidManifest.xml contains valid AdMob App ID and required network/AD_ID permissions', () {
       final manifestFile = File('android/app/src/main/AndroidManifest.xml');
       expect(manifestFile.existsSync(), isTrue);
 
@@ -23,6 +30,10 @@ void main() {
       expect(content.contains('ca-app-pub-8248852961173383~7693613527'), isTrue);
       // Must contain AD_ID permission
       expect(content.contains('com.google.android.gms.permission.AD_ID'), isTrue);
+      // Must contain INTERNET permission
+      expect(content.contains('android.permission.INTERNET'), isTrue);
+      // Must contain ACCESS_NETWORK_STATE permission
+      expect(content.contains('android.permission.ACCESS_NETWORK_STATE'), isTrue);
     });
 
     test('iOS Info.plist contains valid GADApplicationIdentifier and SKAdNetworkItems', () {

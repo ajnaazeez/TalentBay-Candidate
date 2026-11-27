@@ -3,7 +3,7 @@ import * as nodemailer from "nodemailer";
 import { onDocumentCreated, onDocumentWritten } from "firebase-functions/v2/firestore";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import * as admin from "firebase-admin";
-import { verifyCandidateEntitlement, grantInitialTrial } from "./entitlement";
+import { verifyCandidateEntitlement } from "./entitlement";
 import {
   isValidUuidV4,
   reserveAiRequest,
@@ -271,16 +271,57 @@ export const generateJobDescription = onCall(
       // 5. Configurable Model Name (Default to gemini-1.5-flash)
       const model = process.env.GEMINI_MODEL || "gemini-1.5-flash";
 
-      const prompt = `Generate a job description for the role of "${role.trim()}".
-Key skills involved: ${skills.map(s => s.trim()).join(', ')}.
+      const companyName = String(data.companyName || "").trim();
+      const experience = String(data.experience || "").trim();
+      const location = String(data.location || "").trim();
+      const qualificationLevel = String(data.qualificationLevel || "").trim();
+      const qualificationDetails = String(data.qualificationDetails || "").trim();
+      const styleVariation =
+        typeof data.styleVariation === "number" ? Math.abs(data.styleVariation) % 5 : 0;
+
+      const styles = [
+        "Impact & Mission-Driven: Focus on strategic outcomes, purpose, high-value deliverables, and measurable organizational impact.",
+        "Growth & Ownership-Focused: Focus on autonomy, technical ownership, initiative, high agency, and building solutions from end-to-end.",
+        "Pragmatic & Craftsmanship-Centered: Focus on technical rigor, clean standards, precision, disciplined execution, and deep problem analysis.",
+        "Collaborative & Culture-Centered: Focus on synergy, inclusive cross-functional partnerships, transparent communication, and team dynamics.",
+        "Modern Innovation & Agile Execution: Focus on modern tooling, rapid iteration, agility, future-readiness, and modern workflows.",
+      ];
+
+      const chosenStyle = styles[styleVariation] || styles[0];
+      const companyContext = companyName ? ` at ${companyName}` : "";
+      const locContext = location ? ` in ${location}` : "";
+      const expContext = experience ? ` Required experience: ${experience}.` : "";
+      const qualContext = qualificationLevel
+        ? ` Preferred qualification: ${qualificationLevel}${qualificationDetails ? ` (${qualificationDetails})` : ""}.`
+        : "";
+
+      const prompt = `You are an expert talent acquisition director crafting a distinct, compelling, and professional job posting.
+
+Job Role: "${role.trim()}"${companyContext}${locContext}
+Key Skills: ${skills.map(s => s.trim()).join(', ')}
+${expContext}${qualContext}
+
+WRITING STYLE & PERSPECTIVE GUIDELINES:
+Strictly adopt this specific style: "${chosenStyle}"
+
+CRITICAL ANTI-REPETITION MANDATES:
+1. Under NO circumstances should you start the introduction with cliché phrases such as:
+   - "We are looking for an experienced..."
+   - "We are seeking a talented/passionate..."
+   - "We are hiring a..."
+   - "Are you a passionate...?"
+   - "In this role, you will be responsible for..."
+2. Use a unique, engaging introductory sentence structure that directly embodies the assigned writing style.
+3. In the requirements section, avoid repetitive sentences like "Proven experience working as a...". Instead, adapt the experience phrasing to match the required experience level (${experience || "relevant experience"}) and role naturally.
+4. Key Responsibilities: Provide 5-6 concrete, role-specific day-to-day responsibilities matching the actual domain of a "${role.trim()}" (e.g. do not give software coding tasks to marketing/sales/finance/clinical roles). Use varied action verbs.
+5. Requirements: Provide 5-6 clear qualifications, competencies, and practical skill proficiencies.
 
 Please provide the output in the following JSON format ONLY, without any markdown formatting block:
 {
-  "description": "A compelling 3-4 sentence job description.",
-  "responsibilities": ["Responsibility 1", "Responsibility 2", "Responsibility 3", "Responsibility 4", "Responsibility 5", "Responsibility 6"],
-  "requirements": ["Requirement 1", "Requirement 2", "Requirement 3", "Requirement 4", "Requirement 5", "Requirement 6"]
-}
-Make the tone professional and exciting.`;
+  "description": "A compelling, distinct 3-4 sentence job overview reflecting the assigned style and perspective.",
+  "responsibilities": ["Specific Responsibility 1", "Specific Responsibility 2", "Specific Responsibility 3", "Specific Responsibility 4", "Specific Responsibility 5"],
+  "requirements": ["Specific Requirement 1", "Specific Requirement 2", "Specific Requirement 3", "Specific Requirement 4", "Specific Requirement 5"]
+}`;
 
       // 6. Invoke Gemini API via standard Fetch
       const response = await fetch(
@@ -302,6 +343,7 @@ Make the tone professional and exciting.`;
             ],
             generationConfig: {
               responseMimeType: "application/json",
+              temperature: 0.75,
             },
           }),
         }
@@ -538,12 +580,12 @@ export const enhanceText = onCall(
         throw new HttpsError("permission-denied", "Candidate profile not found or unauthorized.");
       }
 
-      // 2b. Entitlement Verification (Subscription or Active 7-Day Trial)
+      // 2b. Entitlement Verification (Paid Subscription Required)
       const entitlement = await verifyCandidateEntitlement(userId, db);
       if (!entitlement.hasAccess) {
         throw new HttpsError(
           "permission-denied",
-          "An active subscription or free trial is required to enhance profile descriptions."
+          "An active subscription is required to enhance profile descriptions."
         );
       }
 
@@ -1606,6 +1648,13 @@ const SUBSCRIPTION_PLANS = [
   },
   // Legacy / Recruiter compatibility plans
   {
+    id: "trial_90_days_1_rupee",
+    name: "Trial (90 Days)",
+    price: 1,
+    amountPaise: 100,
+    durationDays: 90,
+  },
+  {
     id: "trial_60_days_1_rupee",
     name: "Trial (60 Days)",
     price: 1,
@@ -1660,7 +1709,7 @@ export const createRazorpayOrder = onCall(
     }
 
     // 2. Trial Plan Eligibility Verification
-    if (plan.id === "trial_60_days_1_rupee") {
+    if (plan.id === "trial_90_days_1_rupee" || plan.id === "trial_60_days_1_rupee") {
       const recruiterDoc = await db.collection("recruiters").doc(uid).get();
       if (recruiterDoc.exists) {
         const rData = recruiterDoc.data();
@@ -1671,10 +1720,10 @@ export const createRazorpayOrder = onCall(
           );
         }
       }
-    } else if (plan.id === "7_days_trial") {
+    } else if ((plan.id as string) === "7_days_trial" || (plan.id as string) === "free_trial_7d") {
       throw new HttpsError(
         "failed-precondition",
-        "The ₹1 trial offer has been retired. New eligible candidate accounts receive a 7-day free trial automatically."
+        "The 7-day free trial has been discontinued. All candidates receive 10 free job applications per week."
       );
     }
 
@@ -3561,36 +3610,33 @@ export const getCareerReadinessGuidance = onCall(
 
 /**
  * onCandidateCreated (us-central1)
- * Automatically initializes an atomic 7-day free trial when a candidate profile is created.
- * Idempotent: duplicate triggers or retries will NEVER extend or restart the trial.
+ * Triggers when a new candidate profile is created in Firestore.
+ * Note: The 7-day free trial is discontinued. All candidates receive 10 free job applications per week.
  */
 export const onCandidateCreated = onDocumentCreated(
   { document: "candidates/{candidateId}", region: "us-central1" },
   async (event) => {
     const candidateId = event.params.candidateId;
     if (!candidateId) return;
-    try {
-      const result = await grantInitialTrial(candidateId, db);
-      console.log(`[onCandidateCreated] Trial evaluation for candidate ${candidateId}:`, result);
-    } catch (err) {
-      console.error(`[onCandidateCreated] Error granting trial for candidate ${candidateId}:`, err);
-    }
+    console.log(`[onCandidateCreated] Candidate profile initialized: ${candidateId}`);
   }
 );
 
 /**
  * startCandidateFreeTrial (us-central1)
- * Idempotent callable endpoint for candidates to ensure immediate trial initialization.
- * Concurrency-safe: duplicate calls are strict no-ops.
+ * Legacy callable endpoint for trial initialization.
+ * The 7-day free trial has been discontinued across the TalentBay ecosystem.
  */
 export const startCandidateFreeTrial = onCall(
   { region: "us-central1" },
   async (request) => {
     if (!request.auth || !request.auth.uid) {
-      throw new HttpsError("unauthenticated", "You must be signed in to initialize a trial.");
+      throw new HttpsError("unauthenticated", "You must be signed in.");
     }
-    const result = await grantInitialTrial(request.auth.uid, db);
-    return result;
+    return {
+      success: false,
+      message: "The 7-day free trial has been discontinued. All candidates receive 10 free job applications per week.",
+    };
   }
 );
 
@@ -3946,3 +3992,4 @@ export const onJobWritten = onDocumentWritten(
 );
 
 export * from "./ai_cv";
+export * from "./job_applications";

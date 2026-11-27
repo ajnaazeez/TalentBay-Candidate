@@ -45,7 +45,7 @@ class AiCvService {
     if (!AiCvSubscriptionGuard.hasAccess(candidate)) {
       throw FirebaseFunctionsException(
         code: 'permission-denied',
-        message: 'An active subscription or free trial is required to generate AI CVs.',
+        message: 'An active candidate account is required to generate AI CVs.',
       );
     }
     final effectiveTargetRole = (targetJobRole != null && targetJobRole.trim().isNotEmpty)
@@ -222,7 +222,7 @@ class AiCvService {
     if (candidate != null && !AiCvSubscriptionGuard.hasAccess(candidate)) {
       throw FirebaseFunctionsException(
         code: 'permission-denied',
-        message: 'An active subscription or free trial is required to regenerate CV sections.',
+        message: 'An active candidate account is required to regenerate CV sections.',
       );
     }
 

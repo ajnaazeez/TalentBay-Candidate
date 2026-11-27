@@ -1,6 +1,5 @@
 import * as admin from "firebase-admin";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
-import { verifyCandidateEntitlement } from "./entitlement";
 
 /**
  * ============================================================================
@@ -41,14 +40,8 @@ export const generateAiCv = onCall(
         throw new HttpsError("permission-denied", "Candidate profile not found or unauthorized.");
       }
 
-      // 2b. Entitlement Verification (Paid Subscription or Active Free Trial required for AI CV)
-      const entitlement = await verifyCandidateEntitlement(userId, db);
-      if (!entitlement.hasAccess) {
-        throw new HttpsError(
-          "permission-denied",
-          "An active subscription or free trial is required to generate AI CVs."
-        );
-      }
+      // 2b. Entitlement Verification: All verified candidates can generate ATS CVs
+      // Watermarking, saving, and clean download restrictions are enforced at presentation/export.
 
       // 3. Payload Validation
       const data = request.data;
@@ -298,18 +291,10 @@ export const generateCvSection = onCall(
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "You must be signed in to regenerate a CV section.");
     }
-    const userId = request.auth.uid;
-    const db = admin.firestore();
 
     try {
-      // Entitlement Verification (Paid Subscription or Active Free Trial required for regenerating sections)
-      const entitlement = await verifyCandidateEntitlement(userId, db);
-      if (!entitlement.hasAccess) {
-        throw new HttpsError(
-          "permission-denied",
-          "An active subscription or free trial is required to regenerate CV sections."
-        );
-      }
+      // Entitlement Verification: All verified candidates can regenerate CV sections
+      // Watermarking, saving, and clean download restrictions are enforced at presentation/export.
 
       const data = request.data;
       if (!data || !data.section) {
