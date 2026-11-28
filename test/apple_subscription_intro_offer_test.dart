@@ -24,17 +24,31 @@ void main() {
       final monthlyPlan = PaymentConstants.subscriptionPlans.firstWhere(
         (plan) => plan['id'] == '1_month',
       );
-      expect(monthlyPlan['amount'], equals('39900'));
-      expect(monthlyPlan['displayAmount'], equals('399'));
+      expect(monthlyPlan['amount'], equals('29900'));
+      expect(monthlyPlan['displayAmount'], equals('299'));
       expect(monthlyPlan['durationDays'], equals(30));
+
+      final quarterlyPlan = PaymentConstants.subscriptionPlans.firstWhere(
+        (plan) => plan['id'] == '3_months',
+      );
+      expect(quarterlyPlan['amount'], equals('44900'));
+      expect(quarterlyPlan['displayAmount'], equals('449'));
+      expect(quarterlyPlan['durationDays'], equals(90));
+
+      final halfYearlyPlan = PaymentConstants.subscriptionPlans.firstWhere(
+        (plan) => plan['id'] == '6_months',
+      );
+      expect(halfYearlyPlan['amount'], equals('74900'));
+      expect(halfYearlyPlan['displayAmount'], equals('749'));
+      expect(halfYearlyPlan['durationDays'], equals(180));
     });
 
     test('AppleIntroductoryOfferInfo fallback values when store products are loading or null', () {
       final offer = AppleIntroductoryOfferInfo.fromProductDetails(null);
       expect(offer.introPriceText, equals('₹29'));
-      expect(offer.renewalPriceText, equals('₹399'));
+      expect(offer.renewalPriceText, equals('₹299'));
       expect(offer.cardTitleText, equals('₹29 for 1 Month'));
-      expect(offer.renewalDisclosureText, equals('Renews at ₹399/month after first month'));
+      expect(offer.renewalDisclosureText, equals('Renews at ₹299/month after first month'));
       expect(offer.offerBadgeText, equals('OFFER'));
     });
 
@@ -43,17 +57,33 @@ void main() {
         id: 'com.talentbay.candidate.subscription.monthly',
         title: 'Monthly Subscription',
         description: 'Monthly Premium Access',
-        price: '₹399',
-        rawPrice: 399.0,
+        price: '₹299',
+        rawPrice: 299.0,
         currencyCode: 'INR',
         currencySymbol: '₹',
       );
 
       final offer = AppleIntroductoryOfferInfo.fromProductDetails(product);
       expect(offer.introPriceText, equals('₹29'));
-      expect(offer.renewalPriceText, equals('₹399'));
-      expect(offer.renewalDisclosureText, equals('Renews at ₹399/month after first month'));
+      expect(offer.renewalPriceText, equals('₹299'));
+      expect(offer.renewalDisclosureText, equals('Renews at ₹299/month after first month'));
       expect(offer.cardTitleText, equals('₹29 for 1 Month'));
+    });
+
+    test('AppleIntroductoryOfferInfo ignores USD currency and falls back to INR renewal price', () {
+      final product = ProductDetails(
+        id: 'com.talentbay.candidate.subscription.monthly',
+        title: 'Monthly Subscription',
+        description: 'Monthly Premium Access',
+        price: r'$3.99',
+        rawPrice: 3.99,
+        currencyCode: 'USD',
+        currencySymbol: r'$',
+      );
+
+      final offer = AppleIntroductoryOfferInfo.fromProductDetails(product);
+      expect(offer.renewalPriceText, equals('₹299'));
+      expect(offer.renewalDisclosureText, equals('Renews at ₹299/month after first month'));
     });
 
     test('AppleIntroductoryOfferInfo parses StoreKit 1 introductory price from AppStoreProductDetails', () {
@@ -66,7 +96,7 @@ void main() {
           currencyCode: 'INR',
           countryCode: 'IN',
         ),
-        price: '399.00',
+        price: '299.00',
         subscriptionGroupIdentifier: 'group_candidate_sub',
         introductoryPrice: SKProductDiscountWrapper(
           price: '29.00',
@@ -91,8 +121,8 @@ void main() {
       final offer = AppleIntroductoryOfferInfo.fromProductDetails(product);
       expect(offer.introPriceText, equals('₹29.00'));
       expect(offer.cardTitleText, equals('₹29.00 for 1 Month'));
-      expect(offer.renewalPriceText, equals('₹399.00'));
-      expect(offer.renewalDisclosureText, equals('Renews at ₹399.00/month after first month'));
+      expect(offer.renewalPriceText, equals('₹299.00'));
+      expect(offer.renewalDisclosureText, equals('Renews at ₹299.00/month after first month'));
     });
   });
 }

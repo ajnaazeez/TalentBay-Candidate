@@ -99,7 +99,7 @@ class SubscriptionTrialBottomSheet extends ConsumerWidget {
                   _buildBenefitRow(context, 'Take skill assessments'),
                   const SizedBox(height: 32),
 
-                  // Plan Card (1 Month ₹399)
+                  // Plan Card (1 Month ₹299)
                   _buildPlanCard(
                     context,
                     plan,
@@ -112,9 +112,14 @@ class SubscriptionTrialBottomSheet extends ConsumerWidget {
                               final match = products.where(
                                 (p) => p.id == plan['appleProductId'],
                               );
-                              return match.isNotEmpty
-                                  ? match.first.price
-                                  : '₹${plan['displayAmount']}';
+                              if (match.isEmpty) {
+                                return '₹${plan['displayAmount']}';
+                              }
+                              final p = match.first;
+                              if (p.currencyCode == 'INR' || p.price.contains('₹')) {
+                                return p.price;
+                              }
+                              return '₹${plan['displayAmount']}';
                             },
                             loading: () => '...',
                             error: (err, stack) => '₹${plan['displayAmount']}',

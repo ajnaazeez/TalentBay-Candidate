@@ -81,7 +81,16 @@ class SubscriptionPromptDialog extends ConsumerWidget {
           final match = products.where(
             (p) => p.id == appleProductId,
           );
-          return match.isNotEmpty ? match.first.price : '₹${plan['displayAmount']}';
+          if (match.isEmpty) {
+            return '₹${plan['displayAmount']}';
+          }
+          final p = match.first;
+          // Prefer Apple's localized product price if returned in INR
+          if (p.currencyCode == 'INR' || p.price.contains('₹')) {
+            return p.price;
+          }
+          // If StoreKit returns non-INR currency (e.g. $ from sandbox / US storefront), display localized INR price
+          return '₹${plan['displayAmount']}';
         },
         loading: () => '...',
         error: (err, stack) => '₹${plan['displayAmount']}',

@@ -22,8 +22,8 @@ class PaymentConstants {
     {
       'id': '1_month',
       'title': '1 Month',
-      'amount': '39900', // 399.00
-      'displayAmount': '399',
+      'amount': '29900', // 299.00
+      'displayAmount': '299',
       'durationDays': 30,
       'description': 'Monthly Premium Platform Fee (30 Days)',
       'linkId': 'plink_TJQRrEidk1jb0c', // 149 -> 199
@@ -33,8 +33,8 @@ class PaymentConstants {
     {
       'id': '3_months',
       'title': '3 Months',
-      'amount': '59900', // 599.00
-      'displayAmount': '599',
+      'amount': '44900', // 449.00
+      'displayAmount': '449',
       'durationDays': 90,
       'description': 'Quarterly Premium Platform Fee (90 Days)',
       'linkId': 'plink_TJQSujCLADJB1O', // with 5% offer
@@ -44,8 +44,8 @@ class PaymentConstants {
     {
       'id': '6_months',
       'title': '6 Months',
-      'amount': '99900', // 999.00
-      'displayAmount': '999',
+      'amount': '74900', // 749.00
+      'displayAmount': '749',
       'durationDays': 180,
       'description': 'Half-Yearly Premium Platform Fee (180 Days)',
       'linkId': 'plink_TJQTRnkjPsKld5', // with 10% offer
