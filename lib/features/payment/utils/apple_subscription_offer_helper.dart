@@ -10,11 +10,11 @@ class AppleIntroductoryOfferInfo {
   /// The introductory price string (e.g. "₹29" or from StoreKit "$0.29").
   final String introPriceText;
 
-  /// The regular renewal price string (e.g. "₹299").
+  /// The regular renewal price string (e.g. "₹399").
   final String renewalPriceText;
 
   /// Clear renewal disclosure required by App Store Review guidelines
-  /// (e.g. "Renews at ₹299/month after first month").
+  /// (e.g. "Renews at ₹399/month after first month").
   final String renewalDisclosureText;
 
   /// Card title (e.g. "₹29 for 1 Month").
@@ -33,10 +33,10 @@ class AppleIntroductoryOfferInfo {
 
   /// Resolves the introductory offer details from the monthly [ProductDetails]
   /// using StoreKit 1 (AppStoreProductDetails) or StoreKit 2 (AppStoreProduct2Details),
-  /// falling back to the configured introductory offer (₹29 for 1 month, renews at ₹299/month).
+  /// falling back to the configured introductory offer (₹29 for 1 month, renews at ₹399/month).
   factory AppleIntroductoryOfferInfo.fromProductDetails(ProductDetails? product) {
     const String fallbackIntro = '₹29';
-    const String fallbackRenewal = '₹299';
+    const String fallbackRenewal = '₹399';
 
     if (product == null) {
       return const AppleIntroductoryOfferInfo(
@@ -47,7 +47,7 @@ class AppleIntroductoryOfferInfo {
       );
     }
 
-    // 1. Regular renewal price from monthly product (use StoreKit localized price if INR, else fallback to ₹299)
+    // 1. Regular renewal price from monthly product (use StoreKit localized price if INR, else fallback to ₹399)
     final isProductInr = product.currencyCode == 'INR' || product.price.contains('₹');
     final renewalPrice = (isProductInr && product.price.trim().isNotEmpty)
         ? product.price.trim()

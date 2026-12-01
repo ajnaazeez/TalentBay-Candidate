@@ -99,7 +99,7 @@ class SubscriptionTrialBottomSheet extends ConsumerWidget {
                   _buildBenefitRow(context, 'Take skill assessments'),
                   const SizedBox(height: 32),
 
-                  // Plan Card (1 Month ₹299)
+                  // Plan Card (1 Month ₹399)
                   _buildPlanCard(
                     context,
                     plan,
