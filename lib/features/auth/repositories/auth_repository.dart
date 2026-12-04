@@ -13,9 +13,16 @@ final authRepositoryProvider = Provider(
 class AuthRepository {
   final FirebaseAuth _auth;
   final FirebaseFirestore _firestore;
-  final FirebaseFunctions _functions = FirebaseFunctions.instanceFor(region: 'us-central1');
+  final FirebaseFunctions? _injectedFunctions;
 
-  AuthRepository(this._auth, this._firestore);
+  FirebaseFunctions get _functions =>
+      _injectedFunctions ?? FirebaseFunctions.instanceFor(region: 'us-central1');
+
+  AuthRepository(
+    this._auth,
+    this._firestore, {
+    FirebaseFunctions? functions,
+  }) : _injectedFunctions = functions;
 
   Stream<User?> get authStateChanges => _auth.authStateChanges();
 
@@ -86,7 +93,7 @@ class AuthRepository {
         await _firestore
             .collection('candidates')
             .doc(user.uid)
-            .set(candidate.toMap());
+            .set(candidate.toFirestoreCreateMap());
       } else {
         // If candidate doc exists but has missing phone number or names, update them safely
         final data = candidateDoc.data()!;
@@ -167,7 +174,7 @@ class AuthRepository {
           await _firestore
               .collection('candidates')
               .doc(user.uid)
-              .set(candidate.toMap());
+              .set(candidate.toFirestoreCreateMap());
         } else {
           final candidate = CandidateModel(
             uid: user.uid,
@@ -184,7 +191,7 @@ class AuthRepository {
           await _firestore
               .collection('candidates')
               .doc(user.uid)
-              .set(candidate.toMap());
+              .set(candidate.toFirestoreCreateMap());
         }
       }
 
@@ -251,6 +258,21 @@ class AuthRepository {
     required String uid,
     required String phoneNumber,
   }) async {
+    final currentUser = _auth.currentUser;
+    if (currentUser == null) {
+      throw FirebaseAuthException(
+        code: 'user-token-expired',
+        message: 'Your session has expired. Please sign in again.',
+      );
+    }
+    if (uid.isEmpty || uid != currentUser.uid) {
+      throw FirebaseException(
+        plugin: 'cloud_firestore',
+        code: 'permission-denied',
+        message: 'You do not have permission to update another candidate\'s phone number.',
+      );
+    }
+
     final normalized = PhoneUtils.normalizeE164(phoneNumber);
     if (!PhoneUtils.isValidE164(normalized)) {
       throw Exception('Please enter a valid mobile number.');
@@ -261,14 +283,55 @@ class AuthRepository {
       'phoneDigits': digits,
     };
 
-    await _firestore.collection('candidates').doc(uid).set(
-          payload,
-          SetOptions(merge: true),
-        );
-    await _firestore.collection('users').doc(uid).set(
-          payload,
-          SetOptions(merge: true),
-        );
+    // 1. Update /candidates/{uid} using update() when present or rules-compliant create map when absent
+    final candidateRef = _firestore.collection('candidates').doc(uid);
+    final candidateSnap = await candidateRef.get();
+    if (candidateSnap.exists) {
+      await candidateRef.update({
+        ...payload,
+        'lastUpdated': DateTime.now().toIso8601String(),
+      });
+    } else {
+      final candidate = CandidateModel(
+        uid: uid,
+        email: currentUser.email ?? '',
+        phoneNumber: normalized,
+        createdAt: DateTime.now(),
+        lastUpdated: DateTime.now(),
+        isPremium: false,
+        subscriptionStatus: 'none',
+        hasUsedTrial: false,
+      );
+      await candidateRef.set({
+        ...candidate.toFirestoreCreateMap(),
+        ...payload,
+      });
+    }
+
+    // 2. Sync /users/{uid} respecting firestore.rules (`role == 'candidate'` on create & immutable `role` on update)
+    try {
+      final userRef = _firestore.collection('users').doc(uid);
+      final userSnap = await userRef.get();
+      if (!userSnap.exists) {
+        await userRef.set({
+          ...payload,
+          'role': 'candidate',
+          'email': currentUser.email ?? '',
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      } else {
+        final role = userSnap.data()?['role'];
+        if (role == 'candidate') {
+          await userRef.update(payload);
+        } else if (role != null && role != 'candidate') {
+          debugPrint('[AuthRepository] syncPhoneToAccount skipped /users/$uid due to non-candidate role=$role');
+        } else {
+          debugPrint('[AuthRepository] syncPhoneToAccount skipped /users/$uid because legacy doc is missing role');
+        }
+      }
+    } catch (e) {
+      debugPrint('[AuthRepository] Non-fatal /users/$uid phone sync warning: $e');
+    }
   }
 
   /// Saves a verified mobile number and rejects numbers owned by another real account.
@@ -316,7 +379,7 @@ class AuthRepository {
       await _firestore
           .collection('candidates')
           .doc(userCredential.user!.uid)
-          .set(candidate.toMap());
+          .set(candidate.toFirestoreCreateMap());
 
       final userData = <String, dynamic>{
         'role': 'candidate',
@@ -418,14 +481,15 @@ class AuthRepository {
         throw Exception('No user is currently signed in');
       }
 
-      // Delete user data from Firestore
-      final batch = _firestore.batch();
-      batch.delete(_firestore.collection('candidates').doc(user.uid));
-      batch.delete(_firestore.collection('users').doc(user.uid));
-      await batch.commit();
-
-      // Delete the user account
-      await user.delete();
+      // Execute full server-side deletion of candidate Firestore documents,
+      // Storage files (resumes & profile images), and Firebase Auth record.
+      final callable = _functions.httpsCallable('deleteUserAccount');
+      await callable.call();
+      await _auth.signOut();
+    } on FirebaseFunctionsException catch (e) {
+      throw Exception(
+        e.message ?? 'Failed to delete account: ${e.code}',
+      );
     } catch (e) {
       rethrow;
     }

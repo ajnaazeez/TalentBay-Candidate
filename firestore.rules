@@ -30,12 +30,42 @@ service cloud.firestore {
       // Everyone logged in can read company profiles
       allow read: if request.auth != null;
 
-      // Only recruiter can manage
-      allow create: if request.auth != null
-        && request.resource.data.recruiterId == request.auth.uid;
+      function isAuthorizedCompanyRecruiter(data) {
+        return ('recruiterId' in data && data.recruiterId == request.auth.uid)
+          || ('meta' in data && 'createdBy' in data.meta && data.meta.createdBy == request.auth.uid)
+          || ('authorizedRecruiterIds' in data && data.authorizedRecruiterIds is list && request.auth.uid in data.authorizedRecruiterIds);
+      }
 
-      allow update, delete: if request.auth != null
-        && resource.data.recruiterId == request.auth.uid;
+      function companyOwnershipUnchanged() {
+        return (!('recruiterId' in resource.data)
+            ? (!('recruiterId' in request.resource.data) || request.resource.data.recruiterId == request.auth.uid)
+            : ('recruiterId' in request.resource.data && request.resource.data.recruiterId == resource.data.recruiterId))
+          && (!('meta' in resource.data) || !('createdBy' in resource.data.meta)
+            || ('meta' in request.resource.data && 'createdBy' in request.resource.data.meta && request.resource.data.meta.createdBy == resource.data.meta.createdBy))
+          && (!('authorizedRecruiterIds' in resource.data)
+            ? !('authorizedRecruiterIds' in request.resource.data)
+            : ('authorizedRecruiterIds' in request.resource.data && request.resource.data.authorizedRecruiterIds == resource.data.authorizedRecruiterIds));
+      }
+
+      // Only recruiter can create their own company (cannot pre-authorize arbitrary third parties)
+      allow create: if request.auth != null
+        && (
+          ('recruiterId' in request.resource.data && request.resource.data.recruiterId == request.auth.uid) ||
+          ('meta' in request.resource.data && 'createdBy' in request.resource.data.meta && request.resource.data.meta.createdBy == request.auth.uid)
+        )
+        && !('authorizedRecruiterIds' in request.resource.data);
+
+      // Only authorized company owner/linked recruiter can update; cannot reassign ownership fields
+      allow update: if request.auth != null
+        && isAuthorizedCompanyRecruiter(resource.data)
+        && companyOwnershipUnchanged();
+
+      // Only primary owner can delete
+      allow delete: if request.auth != null
+        && (
+          ('recruiterId' in resource.data && resource.data.recruiterId == request.auth.uid) ||
+          ('meta' in resource.data && 'createdBy' in resource.data.meta && resource.data.meta.createdBy == request.auth.uid)
+        );
     }
 
     /* ================= Jobs ================= */

@@ -5,12 +5,26 @@ import { onCall, HttpsError } from "firebase-functions/v2/https";
 import * as admin from "firebase-admin";
 import { verifyCandidateEntitlement } from "./entitlement";
 import {
+  getRazorpayCredentials,
+  buildRazorpayAuthHeader,
+  verifyRazorpaySignature,
+  resolveAuthoritativePlan,
+  activateCandidateSubscriptionTx,
+  activateRecruiterSubscriptionTx,
+  reconcileUserPaymentTransactions,
+  RazorpayPlanConfig,
+} from "./razorpay_helpers";
+import {
   isValidUuidV4,
   reserveAiRequest,
   commitAiRequest,
   refundAiRequest,
   acquireCareerReadinessReservationAndLock,
 } from "./ai_usage";
+import {
+  executeCandidateAccountDeletion,
+  resolveAccountDeletionRole,
+} from "./account_deletion";
 
 admin.initializeApp();
 
@@ -1409,9 +1423,38 @@ export const deleteUserAccount = onCall(
     console.log(`[deleteUserAccount] Initiating permanent deletion for UID: ${userId}`);
 
     try {
-      // 2. Fetch recruiter profile to inspect company and personal assets
+      // 2. Inspect role & profile docs to route candidate vs recruiter cleanup safely
+      const userDocRef = db.collection("users").doc(userId);
       const recruiterRef = db.collection("recruiters").doc(userId);
-      const recruiterDoc = await recruiterRef.get();
+      const candidateRef = db.collection("candidates").doc(userId);
+
+      const [userDoc, recruiterDoc, candidateDoc] = await Promise.all([
+        userDocRef.get(),
+        recruiterRef.get(),
+        candidateRef.get(),
+      ]);
+
+      const targetRole = resolveAccountDeletionRole({
+        userRole: userDoc.data()?.role,
+        hasRecruiterDoc: recruiterDoc.exists,
+        hasCandidateDoc: candidateDoc.exists,
+      });
+
+      if (targetRole === "candidate") {
+        const result = await executeCandidateAccountDeletion({
+          db,
+          bucket: admin.storage().bucket(),
+          auth: admin.auth(),
+          userId,
+          userEmail: request.auth.token?.email,
+        });
+        console.log(
+          `[deleteUserAccount] Completed candidate deletion for UID ${userId}:`,
+          result.deletedCounts
+        );
+        return result;
+      }
+
       const recruiterData = recruiterDoc.exists ? recruiterDoc.data() : null;
       const companyId = recruiterData?.companyId;
       const recruiterPhotoUrl = recruiterData?.photoUrl;
@@ -1576,7 +1619,6 @@ export const deleteUserAccount = onCall(
       console.log(`[deleteUserAccount] Deleted ${chatsQuery.docs.length} chat threads`);
 
       // 8. Delete user role doc and recruiter profile doc
-      const userDocRef = db.collection("users").doc(userId);
       batch.delete(userDocRef);
       batch.delete(recruiterRef);
       opCount += 2;
@@ -1689,7 +1731,7 @@ const SUBSCRIPTION_PLANS = [
  * Creates a server-side order with Razorpay.
  */
 export const createRazorpayOrder = onCall(
-  { region: "us-central1" },
+  { region: "us-central1", secrets: ["RAZORPAY_KEY_SECRET"] },
   async (request) => {
     // 1. Strict Authentication Check
     if (!request.auth || !request.auth.uid) {
@@ -1723,22 +1765,23 @@ export const createRazorpayOrder = onCall(
     } else if ((plan.id as string) === "7_days_trial" || (plan.id as string) === "free_trial_7d") {
       throw new HttpsError(
         "failed-precondition",
-        "The 7-day free trial has been discontinued. All candidates receive 10 free job applications per week."
+        "The 7-day free trial has been discontinued. All candidates receive unlimited free job applications."
       );
     }
 
     // 3. Razorpay Secrets Validation
-    const keyId = process.env.RAZORPAY_KEY_ID || "rzp_live_TdPCKnpedQNEW6";
-    const keySecret = process.env.RAZORPAY_KEY_SECRET;
-
-    if (!keySecret) {
+    let keyId: string;
+    let keySecret: string;
+    try {
+      ({ keyId, keySecret } = getRazorpayCredentials());
+    } catch (credErr) {
       console.error("[createRazorpayOrder] RAZORPAY_KEY_SECRET is not configured.");
-      throw new HttpsError("failed-precondition", "RAZORPAY_KEY_SECRET is not configured.");
+      throw credErr;
     }
 
     // 4. Create Order via Razorpay REST API
     try {
-      const authHeader = "Basic " + Buffer.from(`${keyId}:${keySecret}`).toString("base64");
+      const authHeader = buildRazorpayAuthHeader(keyId, keySecret);
       const receipt = `ord_${uid.substring(0, 8)}_${Date.now()}`;
 
       const response = await fetch("https://api.razorpay.com/v1/orders", {
@@ -1795,6 +1838,7 @@ export const createRazorpayOrder = onCall(
         id: orderData.id,
         amount: orderData.amount,
         currency: orderData.currency,
+        keyId,
       };
     } catch (err: any) {
       if (err instanceof HttpsError) {
@@ -1832,44 +1876,27 @@ export const verifyRazorpayPayment = onCall(
       throw new HttpsError("invalid-argument", "Payment ID is required.");
     }
 
-    const planId = data?.planId;
-    if (!planId) {
-      throw new HttpsError("invalid-argument", "Plan ID is required.");
-    }
-
-    const plan = SUBSCRIPTION_PLANS.find((p) => p.id === planId);
-    if (!plan) {
-      throw new HttpsError("not-found", `Invalid subscription plan: ${planId}`);
-    }
-
     // 2. Razorpay Secrets Validation
-    const keyId = process.env.RAZORPAY_KEY_ID || "rzp_live_TdPCKnpedQNEW6";
-    const keySecret = process.env.RAZORPAY_KEY_SECRET;
-
-    if (!keySecret) {
+    let keyId: string;
+    let keySecret: string;
+    try {
+      ({ keyId, keySecret } = getRazorpayCredentials());
+    } catch (credErr) {
       console.error("[verifyRazorpayPayment] RAZORPAY_KEY_SECRET is not configured.");
-      throw new HttpsError("failed-precondition", "RAZORPAY_KEY_SECRET is not configured.");
+      throw credErr;
     }
 
-    // 3. Signature Verification (HMAC-SHA256) if signature & orderId provided
+    // 3. Signature Verification (constant-time HMAC-SHA256) if signature & orderId provided
     if (data.signature && data.orderId) {
-      const generatedSignature = crypto
-        .createHmac("sha256", keySecret)
-        .update(`${data.orderId}|${paymentId}`)
-        .digest("hex");
-
-      if (generatedSignature !== data.signature) {
-        console.error("[verifyRazorpayPayment] Signature mismatch:", {
-          received: data.signature,
-          generated: generatedSignature,
-        });
+      if (!verifyRazorpaySignature(data.orderId, paymentId, data.signature, keySecret)) {
+        console.error("[verifyRazorpayPayment] Signature mismatch for payment", paymentId);
         throw new HttpsError("invalid-argument", "Payment signature verification failed.");
       }
       console.log(`[verifyRazorpayPayment] Signature verified successfully for payment ${paymentId}`);
     }
 
-    // 4. Fetch and Verify Payment Details from Razorpay API
-    const authHeader = "Basic " + Buffer.from(`${keyId}:${keySecret}`).toString("base64");
+    // 4. Fetch Payment Details from Razorpay API (always outside Firestore transactions)
+    const authHeader = buildRazorpayAuthHeader(keyId, keySecret);
     let rzpPayment: any = null;
     try {
       const rzpRes = await fetch(`https://api.razorpay.com/v1/payments/${paymentId}`, {
@@ -1890,19 +1917,48 @@ export const verifyRazorpayPayment = onCall(
       throw new HttpsError("internal", "Could not verify payment with payment gateway.");
     }
 
-    // 5. Verify Amount, Currency, and Status
+    const clientOrderId = (data.orderId || "").trim();
+    const gatewayOrderId = (rzpPayment.order_id || "").toString().trim();
+    if (clientOrderId && gatewayOrderId && gatewayOrderId !== clientOrderId) {
+      throw new HttpsError("invalid-argument", "Payment does not match this order.");
+    }
+    const effectiveOrderId = clientOrderId || gatewayOrderId || "";
+
+    // 5. Ownership & Authoritative Plan/Amount Resolution
+    let txData: Record<string, unknown> | null = null;
+    if (effectiveOrderId) {
+      const txDoc = await db.collection("payment_transactions").doc(effectiveOrderId).get();
+      if (txDoc.exists) {
+        txData = (txDoc.data() as Record<string, unknown>) || null;
+      }
+      const txUid = txData?.uid;
+      if (txUid && txUid !== uid) {
+        throw new HttpsError("permission-denied", "This payment does not belong to your account.");
+      }
+    }
+    if (rzpPayment.notes?.uid && rzpPayment.notes.uid !== uid) {
+      throw new HttpsError("permission-denied", "This payment does not belong to your account.");
+    }
+
+    const { plan, expectedAmountPaise } = resolveAuthoritativePlan({
+      plans: SUBSCRIPTION_PLANS,
+      txData,
+      gatewayPayment: rzpPayment,
+      clientPlanId: data?.planId,
+    });
+
+    // 6. Verify Currency, Amount, and Status (and capture authorized if needed)
     if (rzpPayment.currency !== "INR") {
       throw new HttpsError("invalid-argument", `Invalid payment currency: ${rzpPayment.currency}`);
     }
 
-    if (Number(rzpPayment.amount) !== plan.amountPaise) {
+    if (Number(rzpPayment.amount) !== expectedAmountPaise) {
       throw new HttpsError(
         "invalid-argument",
-        `Payment amount mismatch. Expected: ₹${plan.price} (${plan.amountPaise} paise), Found: ${rzpPayment.amount} paise.`
+        `Payment amount mismatch. Expected: ₹${plan.price} (${expectedAmountPaise} paise), Found: ${rzpPayment.amount} paise.`
       );
     }
 
-    // Handle payment status: if authorized, capture it server-side if needed; if captured, good.
     if (rzpPayment.status === "authorized") {
       try {
         const captureRes = await fetch(`https://api.razorpay.com/v1/payments/${paymentId}/capture`, {
@@ -1912,7 +1968,7 @@ export const verifyRazorpayPayment = onCall(
             Authorization: authHeader,
           },
           body: JSON.stringify({
-            amount: plan.amountPaise,
+            amount: expectedAmountPaise,
             currency: "INR",
           }),
         });
@@ -1932,195 +1988,76 @@ export const verifyRazorpayPayment = onCall(
       );
     }
 
-    // 6. Check user type (Candidate vs Recruiter)
+    // 7. Determine User Role & Execute Transactional Idempotent Activation
     const userDoc = await db.collection("users").doc(uid).get();
     const userRole = userDoc.data()?.role;
     const candidateDoc = await db.collection("candidates").doc(uid).get();
     const isCandidate = userRole === "candidate" || candidateDoc.exists;
 
-    // 7. Calculate Expiry Date & Perform Admin SDK Writes
-    const now = new Date();
-    const expiryDate = new Date(now.getTime() + plan.durationDays * 24 * 60 * 60 * 1000);
-    const expiryTimestamp = admin.firestore.Timestamp.fromDate(expiryDate);
-    const serverTime = admin.firestore.FieldValue.serverTimestamp();
-
-    const batch = db.batch();
-
     if (isCandidate) {
-      // 7a. Idempotency Check on /candidates/{uid}/payments/{paymentId}
-      const paymentDocRef = db
-        .collection("candidates")
-        .doc(uid)
-        .collection("payments")
-        .doc(paymentId);
+      const activation = await activateCandidateSubscriptionTx({
+        db,
+        uid,
+        plan,
+        payment: rzpPayment,
+        orderId: effectiveOrderId || null,
+        signature: data.signature || null,
+      });
 
-      const existingPayment = await paymentDocRef.get();
-      if (existingPayment.exists && existingPayment.data()?.status === "success") {
+      if (activation.alreadyProcessed) {
         console.log(`[verifyRazorpayPayment] Payment ${paymentId} already processed idempotently for candidate.`);
         return {
           success: true,
           verified: true,
+          subscriptionActive: true,
           alreadyProcessed: true,
+          ...(activation.expiryDate ? { expiryDate: activation.expiryDate } : {}),
+          paymentId,
+          planId: plan.id,
           message: "Payment has already been verified and activated.",
         };
       }
 
-      // Write payment receipt under candidates
-      batch.set(
-        paymentDocRef,
-        {
-          paymentId: paymentId,
-          orderId: data.orderId || rzpPayment.order_id || null,
-          signature: data.signature || null,
-          planId: plan.id,
-          planName: plan.name,
-          amount: plan.price,
-          amountPaise: plan.amountPaise,
-          currency: "INR",
-          durationDays: plan.durationDays,
-          status: "success",
-          method: rzpPayment.method || "razorpay",
-          email: rzpPayment.email || null,
-          contact: rzpPayment.contact || null,
-          createdAt: serverTime,
-          verifiedAt: serverTime,
-          expiryDate: expiryTimestamp,
-        },
-        { merge: true }
-      );
-
-      // Update canonical candidate profile in /candidates/{uid}
-      const candidateRef = db.collection("candidates").doc(uid);
-      const candidateUpdate: any = {
-        isPremium: true,
-        subscriptionStatus: "active",
-        subscriptionExpiryDate: expiryDate.toISOString(),
-        subscriptionPlanId: plan.id,
-        razorpaySubscriptionId: paymentId,
-        razorpayPaymentId: paymentId,
-        razorpayOrderId: data.orderId || rzpPayment.order_id || null,
-        lastUpdated: now.toISOString(),
+      console.log(`[verifyRazorpayPayment] Successfully activated candidate subscription for user ${uid}, plan ${plan.id}, expiry ${activation.expiryDate}`);
+      return {
+        success: true,
+        verified: true,
+        subscriptionActive: true,
+        expiryDate: activation.expiryDate,
+        planId: plan.id,
+        paymentId,
       };
-      if (plan.id === "7_days_trial") {
-        candidateUpdate.hasUsedTrial = true;
-      }
-      batch.set(candidateRef, candidateUpdate, { merge: true });
-
-      // Update /users/{uid}
-      const userRef = db.collection("users").doc(uid);
-      batch.set(
-        userRef,
-        {
-          isPremium: true,
-          subscriptionPlanId: plan.id,
-          subscriptionExpiry: expiryTimestamp,
-          updatedAt: serverTime,
-        },
-        { merge: true }
-      );
-
-      await batch.commit();
-      console.log(`[verifyRazorpayPayment] Successfully activated candidate subscription for user ${uid}, plan ${plan.id}, expiry ${expiryDate.toISOString()}`);
-    } else {
-      // Recruiter workflow
-      const paymentDocRef = db
-        .collection("recruiters")
-        .doc(uid)
-        .collection("payments")
-        .doc(paymentId);
-
-      const existingPayment = await paymentDocRef.get();
-      if (existingPayment.exists && existingPayment.data()?.status === "success") {
-        console.log(`[verifyRazorpayPayment] Payment ${paymentId} already processed idempotently for recruiter.`);
-        return {
-          success: true,
-          verified: true,
-          alreadyProcessed: true,
-          message: "Payment has already been verified and activated.",
-        };
-      }
-
-      batch.set(
-        paymentDocRef,
-        {
-          paymentId: paymentId,
-          orderId: data.orderId || rzpPayment.order_id || null,
-          signature: data.signature || null,
-          planId: plan.id,
-          planName: plan.name,
-          amount: plan.price,
-          amountPaise: plan.amountPaise,
-          currency: "INR",
-          durationDays: plan.durationDays,
-          status: "success",
-          method: rzpPayment.method || "razorpay",
-          email: rzpPayment.email || null,
-          contact: rzpPayment.contact || null,
-          createdAt: serverTime,
-          verifiedAt: serverTime,
-          expiryDate: expiryTimestamp,
-        },
-        { merge: true }
-      );
-
-      const recruiterRef = db.collection("recruiters").doc(uid);
-      batch.set(
-        recruiterRef,
-        {
-          isSubscribed: true,
-          subscriptionPlanId: plan.id,
-          subscriptionTier: plan.id,
-          subscriptionExpiry: expiryTimestamp,
-          subscriptionStartDate: serverTime,
-          subscriptionDate: serverTime,
-          isSubscriptionCancelled: false,
-          razorpaySubscriptionId: paymentId,
-          paymentId: paymentId,
-          razorpayPaymentId: paymentId,
-          razorpayOrderId: data.orderId || rzpPayment.order_id || null,
-          paymentRef: paymentId,
-          subscriptionAmount: plan.price,
-          subscriptionAmountPaise: plan.amountPaise,
-          updatedAt: serverTime,
-          lastPayment: {
-            paymentId: paymentId,
-            orderId: data.orderId || rzpPayment.order_id || null,
-            planId: plan.id,
-            planName: plan.name,
-            amount: plan.price,
-            amountPaise: plan.amountPaise,
-            currency: "INR",
-            durationDays: plan.durationDays,
-            status: "success",
-            verifiedAt: serverTime,
-            expiryDate: expiryTimestamp,
-          },
-        },
-        { merge: true }
-      );
-
-      const userRef = db.collection("users").doc(uid);
-      batch.set(
-        userRef,
-        {
-          isSubscribed: true,
-          subscriptionPlanId: plan.id,
-          subscriptionExpiry: expiryTimestamp,
-          updatedAt: serverTime,
-        },
-        { merge: true }
-      );
-
-      await batch.commit();
-      console.log(`[verifyRazorpayPayment] Successfully activated recruiter subscription for user ${uid}, plan ${plan.id}, expiry ${expiryDate.toISOString()}`);
     }
 
+    // Recruiter workflow
+    const recruiterActivation = await activateRecruiterSubscriptionTx({
+      db,
+      uid,
+      plan,
+      payment: rzpPayment,
+      orderId: effectiveOrderId || null,
+      signature: data.signature || null,
+    });
+
+    if (recruiterActivation.alreadyProcessed) {
+      console.log(`[verifyRazorpayPayment] Payment ${paymentId} already processed idempotently for recruiter.`);
+      return {
+        success: true,
+        verified: true,
+        alreadyProcessed: true,
+        ...(recruiterActivation.expiryDate ? { expiryDate: recruiterActivation.expiryDate } : {}),
+        message: "Payment has already been verified and activated.",
+      };
+    }
+
+    console.log(`[verifyRazorpayPayment] Successfully activated recruiter subscription for user ${uid}, plan ${plan.id}, expiry ${recruiterActivation.expiryDate}`);
     return {
       success: true,
       verified: true,
-      expiryDate: expiryDate.toISOString(),
+      subscriptionActive: true,
+      expiryDate: recruiterActivation.expiryDate,
       planId: plan.id,
-      paymentId: paymentId,
+      paymentId,
     };
   }
 );
@@ -2285,16 +2222,15 @@ export const verifyEmailOtp = onCall(
 );
 
 function razorpayAuthHeader(keyId: string, keySecret: string): string {
-  return "Basic " + Buffer.from(`${keyId}:${keySecret}`).toString("base64");
+  return buildRazorpayAuthHeader(keyId, keySecret);
 }
 
 function getRazorpayKeys(): { keyId: string; keySecret: string } {
-  const keyId = process.env.RAZORPAY_KEY_ID || "rzp_live_TdPCKnpedQNEW6";
-  const keySecret = process.env.RAZORPAY_KEY_SECRET || "";
-  if (!keySecret) {
+  try {
+    return getRazorpayCredentials();
+  } catch {
     throw new HttpsError("failed-precondition", "Payment gateway is not configured. Please try again later.");
   }
-  return { keyId, keySecret };
 }
 
 async function razorpayRequest(
@@ -2321,94 +2257,19 @@ async function razorpayRequest(
 
 async function activateCandidateSubscription(params: {
   uid: string;
-  plan: (typeof SUBSCRIPTION_PLANS)[number];
+  plan: RazorpayPlanConfig;
   payment: any;
   orderId: string;
   signature?: string | null;
 }): Promise<{ expiryDate: string; alreadyProcessed: boolean }> {
-  const { uid, plan, payment, orderId, signature } = params;
-  const paymentId = String(payment.id);
-  const paymentDocRef = db.collection("candidates").doc(uid).collection("payments").doc(paymentId);
-  const existingPayment = await paymentDocRef.get();
-  if (existingPayment.exists && existingPayment.data()?.status === "success") {
-    const existingExpiry = existingPayment.data()?.expiryDate;
-    let expiryDate = "";
-    if (existingExpiry?.toDate) {
-      expiryDate = existingExpiry.toDate().toISOString();
-    }
-    return { expiryDate, alreadyProcessed: true };
-  }
-
-  const now = new Date();
-  const expiryDate = new Date(now.getTime() + plan.durationDays * 24 * 60 * 60 * 1000);
-  const expiryTimestamp = admin.firestore.Timestamp.fromDate(expiryDate);
-  const serverTime = admin.firestore.FieldValue.serverTimestamp();
-  const batch = db.batch();
-
-  batch.set(
-    paymentDocRef,
-    {
-      paymentId,
-      orderId,
-      signature: signature || null,
-      planId: plan.id,
-      planName: plan.name,
-      amount: plan.price,
-      amountPaise: plan.amountPaise,
-      currency: "INR",
-      durationDays: plan.durationDays,
-      status: "success",
-      method: payment.method || "razorpay",
-      email: payment.email || null,
-      contact: payment.contact || null,
-      gatewayStatus: payment.status || "captured",
-      createdAt: serverTime,
-      verifiedAt: serverTime,
-      expiryDate: expiryTimestamp,
-    },
-    { merge: true }
-  );
-
-  const candidateUpdate: Record<string, unknown> = {
-    isPremium: true,
-    subscriptionStatus: "active",
-    subscriptionExpiryDate: expiryDate.toISOString(),
-    subscriptionPlanId: plan.id,
-    razorpaySubscriptionId: paymentId,
-    razorpayPaymentId: paymentId,
-    razorpayOrderId: orderId,
-    lastUpdated: now.toISOString(),
-  };
-  if (plan.id === "7_days_trial") {
-    candidateUpdate.hasUsedTrial = true;
-  }
-  batch.set(db.collection("candidates").doc(uid), candidateUpdate, { merge: true });
-  batch.set(
-    db.collection("users").doc(uid),
-    {
-      isPremium: true,
-      subscriptionPlanId: plan.id,
-      subscriptionExpiry: expiryTimestamp,
-      updatedAt: serverTime,
-    },
-    { merge: true }
-  );
-  batch.set(
-    db.collection("payment_transactions").doc(orderId),
-    {
-      status: "captured",
-      paymentId,
-      outcome: "subscribed",
-      uid,
-      planId: plan.id,
-      updatedAt: serverTime,
-      subscriptionExpiry: expiryTimestamp,
-    },
-    { merge: true }
-  );
-
-  await batch.commit();
-  return { expiryDate: expiryDate.toISOString(), alreadyProcessed: false };
+  return activateCandidateSubscriptionTx({
+    db,
+    uid: params.uid,
+    plan: params.plan,
+    payment: params.payment,
+    orderId: params.orderId,
+    signature: params.signature || null,
+  });
 }
 
 async function markTransaction(
@@ -2442,7 +2303,7 @@ async function settleRazorpayOrder(params: {
   const txSnap = orderId
     ? await db.collection("payment_transactions").doc(orderId).get()
     : null;
-  let tx = txSnap?.exists ? txSnap.data() || null : null;
+  let tx: Record<string, any> | null = txSnap?.exists ? txSnap.data() || null : null;
 
   if (tx && tx.uid && tx.uid !== params.uid) {
     throw new HttpsError("permission-denied", "This payment does not belong to your account.");
@@ -2458,26 +2319,9 @@ async function settleRazorpayOrder(params: {
     }
   }
 
-  const notesUid = razorpayOrder?.notes?.uid || tx?.uid;
+  let notesUid = razorpayOrder?.notes?.uid || tx?.uid;
   if (notesUid && notesUid !== params.uid) {
     throw new HttpsError("permission-denied", "This payment does not belong to your account.");
-  }
-
-  const planId = (tx?.planId || razorpayOrder?.notes?.planId || params.clientPlanId || "").toString();
-  const plan = SUBSCRIPTION_PLANS.find((item) => item.id === planId);
-  if (!plan) {
-    throw new HttpsError("not-found", "We could not match this payment to a subscription plan.");
-  }
-
-  if (params.signature && orderId && paymentId) {
-    const { keySecret } = getRazorpayKeys();
-    const generatedSignature = crypto
-      .createHmac("sha256", keySecret)
-      .update(`${orderId}|${paymentId}`)
-      .digest("hex");
-    if (generatedSignature !== params.signature) {
-      throw new HttpsError("invalid-argument", "Payment signature verification failed.");
-    }
   }
 
   let payments: any[] = [];
@@ -2485,13 +2329,43 @@ async function settleRazorpayOrder(params: {
     const listed = await razorpayRequest(`orders/${orderId}/payments`, "GET");
     payments = Array.isArray(listed?.items) ? listed.items : [];
   }
+  let fetchedSinglePayment: any = null;
   if (paymentId && !payments.some((item) => item.id === paymentId)) {
     try {
-      const single = await razorpayRequest(`payments/${paymentId}`, "GET");
-      if (single) payments.push(single);
-      if (!orderId && single?.order_id) orderId = String(single.order_id);
+      fetchedSinglePayment = await razorpayRequest(`payments/${paymentId}`, "GET");
+      if (fetchedSinglePayment) {
+        payments.push(fetchedSinglePayment);
+        if (!orderId && fetchedSinglePayment?.order_id) {
+          orderId = String(fetchedSinglePayment.order_id);
+          const discoveredTxSnap = await db.collection("payment_transactions").doc(orderId).get();
+          tx = discoveredTxSnap.exists ? discoveredTxSnap.data() || null : null;
+          if (tx && tx.uid && tx.uid !== params.uid) {
+            throw new HttpsError("permission-denied", "This payment does not belong to your account.");
+          }
+          try {
+            razorpayOrder = await razorpayRequest(`orders/${orderId}`, "GET");
+          } catch (orderErr) {
+            if (!tx) {
+              console.warn("[settleRazorpayOrder] Discovered order fetch warning:", orderErr);
+            }
+          }
+        }
+      }
     } catch (err) {
+      if (err instanceof HttpsError) throw err;
       console.warn("[settleRazorpayOrder] Could not fetch payment id:", err);
+    }
+  }
+
+  notesUid = razorpayOrder?.notes?.uid || fetchedSinglePayment?.notes?.uid || tx?.uid;
+  if (notesUid && notesUid !== params.uid) {
+    throw new HttpsError("permission-denied", "This payment does not belong to your account.");
+  }
+
+  if (params.signature && orderId && paymentId) {
+    const { keySecret } = getRazorpayKeys();
+    if (!verifyRazorpaySignature(orderId, paymentId, params.signature, keySecret)) {
+      throw new HttpsError("invalid-argument", "Payment signature verification failed.");
     }
   }
 
@@ -2500,10 +2374,18 @@ async function settleRazorpayOrder(params: {
   const refunded = payments.find((item) => item.status === "refunded");
   let payment = captured || authorized || null;
 
+  const { plan, expectedAmountPaise } = resolveAuthoritativePlan({
+    plans: SUBSCRIPTION_PLANS,
+    txData: tx,
+    gatewayOrder: razorpayOrder,
+    gatewayPayment: payment || fetchedSinglePayment || payments[0] || null,
+    clientPlanId: params.clientPlanId,
+  });
+
   if (payment && payment.status === "authorized") {
     try {
       payment = await razorpayRequest(`payments/${payment.id}/capture`, "POST", {
-        amount: plan.amountPaise,
+        amount: expectedAmountPaise,
         currency: "INR",
       });
     } catch (captureErr) {
@@ -2581,7 +2463,7 @@ async function settleRazorpayOrder(params: {
     };
   }
 
-  if (payment.currency !== "INR" || Number(payment.amount) !== plan.amountPaise) {
+  if (payment.currency !== "INR" || Number(payment.amount) !== expectedAmountPaise) {
     await markTransaction(orderId, {
       status: "captured",
       outcome: "refund_pending",
@@ -2683,40 +2565,19 @@ export const reconcileMyPayments = onCall(
       throw new HttpsError("unauthenticated", "You must be signed in.");
     }
     const uid = request.auth.uid;
-    const snap = await db.collection("payment_transactions").where("uid", "==", uid).limit(15).get();
-    let subscriptionActivated = false;
-    let needsAttention = false;
-    let message = "";
-
-    for (const doc of snap.docs) {
-      const status = doc.data().status;
-      const outcome = doc.data().outcome;
-      if (status === "captured" && outcome === "subscribed") continue;
-      if (status === "failed" || status === "refunded") continue;
-      try {
-        const result = await settleRazorpayOrder({
+    const snap = await db.collection("payment_transactions").where("uid", "==", uid).get();
+    return reconcileUserPaymentTransactions({
+      docs: snap.docs,
+      settleOrder: (doc) =>
+        settleRazorpayOrder({
           uid,
           orderId: doc.id,
           clientPlanId: doc.data().planId,
-        });
-        if (result.subscriptionActive === true) {
-          subscriptionActivated = true;
-          message = String(result.message || "");
-        } else if (result.outcome === "refund_pending" || result.outcome === "pending") {
-          needsAttention = true;
-          message = String(result.message || message);
-        }
-      } catch (err) {
-        console.warn(`[reconcileMyPayments] Could not settle ${doc.id}:`, err);
-      }
-    }
-
-    return {
-      success: true,
-      subscriptionActivated,
-      needsAttention,
-      message,
-    };
+        }),
+      onError: (docId, err) => {
+        console.warn(`[reconcileMyPayments] Could not settle ${docId}:`, err);
+      },
+    });
   }
 );
 
@@ -3611,7 +3472,7 @@ export const getCareerReadinessGuidance = onCall(
 /**
  * onCandidateCreated (us-central1)
  * Triggers when a new candidate profile is created in Firestore.
- * Note: The 7-day free trial is discontinued. All candidates receive 10 free job applications per week.
+ * Note: The 7-day free trial is discontinued. All candidates receive unlimited free job applications.
  */
 export const onCandidateCreated = onDocumentCreated(
   { document: "candidates/{candidateId}", region: "us-central1" },
@@ -3635,7 +3496,7 @@ export const startCandidateFreeTrial = onCall(
     }
     return {
       success: false,
-      message: "The 7-day free trial has been discontinued. All candidates receive 10 free job applications per week.",
+      message: "The 7-day free trial has been discontinued. All candidates receive unlimited free job applications.",
     };
   }
 );

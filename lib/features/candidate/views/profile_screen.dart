@@ -28,6 +28,7 @@ import '../../assessment/models/assessment_model.dart';
 import '../../jobs/repositories/job_repository.dart';
 import '../../jobs/models/job_application_model.dart';
 import '../utils/profile_completion_calculator.dart';
+import '../utils/profile_summary_display.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../../../core/utils/color_helper.dart';
 import '../../../core/utils/firebase_error_handler.dart';
@@ -88,10 +89,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
           if ((currentCompletion - calculatedCompletion).abs() > 0.01) {
             await ref
                 .read(candidateRepositoryProvider)
-                .updateCandidate(
-                  candidate.copyWith(
-                    profileCompletionPercentage: calculatedCompletion,
-                  ),
+                .updateCandidateFields(
+                  candidate.uid,
+                  {'profileCompletionPercentage': calculatedCompletion},
                 );
           }
         }
@@ -107,20 +107,26 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
     super.dispose();
   }
 
-  Future<void> _updateProfile(
-    CandidateModel candidate, {
+  Future<void> _updatePartialProfile(
+    CandidateModel updatedCandidate,
+    Map<String, dynamic> fields, {
     String? successMessage,
   }) async {
     try {
       await ref
           .read(candidateControllerProvider.notifier)
-          .updateProfile(candidate);
+          .updateProfileFields(
+            updatedCandidate.uid,
+            fields,
+            updatedCandidate: updatedCandidate,
+          );
       if (mounted && successMessage != null) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text(successMessage)));
       }
-    } catch (e) {
+    } catch (e, st) {
+      debugPrint('[ProfileScreen] _updatePartialProfile failed (${fields.keys.toList()}): $e\n$st');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -167,8 +173,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
           File(image.path),
         );
 
-        await _updateProfile(
+        await _updatePartialProfile(
           candidate.copyWith(photoUrl: imageUrl),
+          {'photoUrl': imageUrl},
           successMessage: 'Profile picture updated successfully',
         );
       }
@@ -201,8 +208,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
         debugPrint('Failed to delete image: $storageError');
       }
 
-      await _updateProfile(
+      await _updatePartialProfile(
         candidate.copyWith(photoUrl: ''),
+        {'photoUrl': ''},
         successMessage: 'Profile picture removed successfully',
       );
     } catch (e) {
@@ -420,7 +428,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
 
   Widget _buildSectionCard({
     required String title,
-    required Widget content,
+    Widget? content,
     VoidCallback? onEdit,
     String? actionLabel,
     VoidCallback? onAction,
@@ -474,8 +482,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
               ),
           ],
         ),
-        const SizedBox(height: 16),
-        content,
+        if (content != null) ...[
+          const SizedBox(height: 16),
+          content,
+        ],
       ],
     );
   }
@@ -727,24 +737,11 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                   color: theme.colorScheme.onSurface,
                 ),
               ),
-              if (candidate.bio != null && candidate.bio!.isNotEmpty) ...[
-                const SizedBox(height: 4),
-                Text(
-                  candidate.bio!,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 0.5,
-                    color: theme.colorScheme.onSurface.withOpacity(0.9),
-                  ),
-                ),
-              ],
               if (candidate.designation != null &&
-                  candidate.designation!.isNotEmpty) ...[
+                  candidate.designation!.trim().isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text(
-                  candidate.designation!.toUpperCase(),
+                  candidate.designation!.trim().toUpperCase(),
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.normal,
@@ -753,13 +750,15 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                   ),
                 ),
               ],
-              if (candidate.aboutMe != null &&
-                  candidate.aboutMe!.isNotEmpty) ...[
+              if (ProfileSummaryDisplay.fromFields(
+                bio: candidate.bio,
+                aboutMe: candidate.aboutMe,
+              ).showSummaryInIntro) ...[
                 const SizedBox(height: 12),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 20),
                   child: Text(
-                    candidate.aboutMe!,
+                    candidate.aboutMe!.trim(),
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 13,
@@ -844,58 +843,75 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
 
   Widget _buildCVHeadline(CandidateModel candidate) {
     final theme = Theme.of(context);
+    final summaryDisplay = ProfileSummaryDisplay.fromFields(
+      bio: candidate.bio,
+      aboutMe: candidate.aboutMe,
+    );
+
+    void openHeadlineDialog() {
+      showDialog(
+        context: context,
+        builder: (context) => EditSummaryDialog(
+          initialBio: candidate.bio ?? '',
+          initialAboutMe: candidate.aboutMe ?? '',
+          onSave: (newBio, newAboutMe) {
+            final trimmedBio = newBio.trim();
+            final trimmedAboutMe = newAboutMe.trim();
+            _updatePartialProfile(
+              candidate.copyWith(bio: trimmedBio, aboutMe: trimmedAboutMe),
+              {
+                'bio': trimmedBio,
+                'aboutMe': trimmedAboutMe,
+              },
+              successMessage: 'CV Headline updated successfully',
+            );
+          },
+        ),
+      );
+    }
+
     return _buildSectionCard(
       title: 'CV Headline',
-      onEdit: () {
-        showDialog(
-          context: context,
-          builder: (context) => EditSummaryDialog(
-            initialBio: candidate.bio ?? '',
-            initialAboutMe: candidate.aboutMe ?? '',
-            onSave: (newBio, newAboutMe) {
-              _updateProfile(
-                candidate.copyWith(bio: newBio, aboutMe: newAboutMe),
-              );
-            },
-          ),
-        );
-      },
-      content: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (candidate.bio != null && candidate.bio!.isNotEmpty)
-            Text(
-              candidate.bio!,
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.bold,
-                color: theme.colorScheme.onSurface,
-              ),
-            ),
-          const SizedBox(height: 8),
-          Text(
-            candidate.aboutMe ?? 'Add a professional description...',
-            style: TextStyle(
-              fontSize: 14,
-              color: theme.colorScheme.onSurface.withOpacity(0.87),
-              height: 1.5,
-            ),
-          ),
-          const SizedBox(height: 16),
-          Divider(
-            height: 1,
-            color: theme.colorScheme.onSurface.withOpacity(0.12),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            'Keep it updated for better job opportunities',
-            style: TextStyle(
-              fontSize: 12,
-              color: theme.colorScheme.onSurface.withOpacity(0.4),
-            ),
-          ),
-        ],
-      ),
+      onEdit: (summaryDisplay.showHeadlineInSection ||
+              summaryDisplay.areIdentical)
+          ? openHeadlineDialog
+          : null,
+      actionLabel: (!summaryDisplay.showHeadlineInSection &&
+              !summaryDisplay.areIdentical)
+          ? 'Add Headline'
+          : null,
+      onAction: (!summaryDisplay.showHeadlineInSection &&
+              !summaryDisplay.areIdentical)
+          ? openHeadlineDialog
+          : null,
+      content: summaryDisplay.showHeadlineInSection
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  summaryDisplay.headline,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                    color: theme.colorScheme.onSurface,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Divider(
+                  height: 1,
+                  color: theme.colorScheme.onSurface.withOpacity(0.12),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Keep it updated for better job opportunities',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: theme.colorScheme.onSurface.withOpacity(0.4),
+                  ),
+                ),
+              ],
+            )
+          : null,
     );
   }
 
@@ -909,7 +925,11 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
           builder: (context) => EditSkillsDialog(
             initialSkills: candidate.skills,
             onSave: (skills) {
-              _updateProfile(candidate.copyWith(skills: skills));
+              _updatePartialProfile(
+                candidate.copyWith(skills: skills),
+                {'skills': skills.map((s) => s.toMap()).toList()},
+                successMessage: 'Key Skills updated successfully',
+              );
             },
           ),
         );
@@ -939,7 +959,11 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                         builder: (context) => EditSkillsDialog(
                           initialSkills: [],
                           onSave: (skills) {
-                            _updateProfile(candidate.copyWith(skills: skills));
+                            _updatePartialProfile(
+                              candidate.copyWith(skills: skills),
+                              {'skills': skills.map((s) => s.toMap()).toList()},
+                              successMessage: 'Key Skills updated successfully',
+                            );
                           },
                         ),
                       );
@@ -1176,7 +1200,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
           final updatedList = List<WorkExperience>.from(
             candidate.workExperience,
           )..add(result);
-          _updateProfile(candidate.copyWith(workExperience: updatedList));
+          _updatePartialProfile(
+            candidate.copyWith(workExperience: updatedList),
+            {'workExperience': updatedList.map((e) => e.toMap()).toList()},
+          );
         }
       },
       content: candidate.workExperience.isEmpty
@@ -1256,10 +1283,15 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                                       );
                                       if (idx != -1) {
                                         updatedList[idx] = result;
-                                        _updateProfile(
+                                        _updatePartialProfile(
                                           candidate.copyWith(
                                             workExperience: updatedList,
                                           ),
+                                          {
+                                            'workExperience': updatedList
+                                                .map((e) => e.toMap())
+                                                .toList(),
+                                          },
                                         );
                                       }
                                     }
@@ -1332,7 +1364,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
         if (result != null) {
           final updatedList = List<Education>.from(candidate.education)
             ..add(result);
-          _updateProfile(candidate.copyWith(education: updatedList));
+          _updatePartialProfile(
+            candidate.copyWith(education: updatedList),
+            {'education': updatedList.map((e) => e.toMap()).toList()},
+          );
         }
       },
       content: candidate.education.isEmpty
@@ -1410,10 +1445,15 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                                       );
                                       if (idx != -1) {
                                         updatedList[idx] = result;
-                                        _updateProfile(
+                                        _updatePartialProfile(
                                           candidate.copyWith(
                                             education: updatedList,
                                           ),
+                                          {
+                                            'education': updatedList
+                                                .map((e) => e.toMap())
+                                                .toList(),
+                                          },
                                         );
                                       }
                                     }
@@ -1470,7 +1510,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
           builder: (context) => EditJobPreferenceDialog(
             initialPreference: candidate.jobPreference,
             onSave: (pref) {
-              _updateProfile(candidate.copyWith(jobPreference: pref));
+              _updatePartialProfile(
+                candidate.copyWith(jobPreference: pref),
+                {'jobPreference': pref.toMap()},
+              );
             },
           ),
         );
@@ -1995,8 +2038,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
             );
 
             // Update profile with resume URL
-            await _updateProfile(
+            await _updatePartialProfile(
               candidate.copyWith(resumeUrl: resumeUrl),
+              {'resumeUrl': resumeUrl},
               successMessage: 'Resume uploaded successfully',
             );
           } catch (e) {
@@ -2131,7 +2175,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
         if (result != null) {
           final updatedList = List<Project>.from(candidate.projects)
             ..add(result);
-          _updateProfile(candidate.copyWith(projects: updatedList));
+          _updatePartialProfile(
+            candidate.copyWith(projects: updatedList),
+            {'projects': updatedList.map((p) => p.toMap()).toList()},
+          );
         }
       },
       content: candidate.projects.isEmpty
@@ -2217,10 +2264,15 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                                       );
                                       if (index != -1) {
                                         updatedList[index] = result;
-                                        _updateProfile(
+                                        _updatePartialProfile(
                                           candidate.copyWith(
                                             projects: updatedList,
                                           ),
+                                          {
+                                            'projects': updatedList
+                                                .map((p) => p.toMap())
+                                                .toList(),
+                                          },
                                         );
                                       }
                                     }

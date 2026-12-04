@@ -60,6 +60,9 @@ class _EditSkillsDialogState extends State<EditSkillsDialog> {
   }
 
   void _save() {
+    if (_skillController.text.trim().isNotEmpty) {
+      _addSkill();
+    }
     widget.onSave(_skills);
     Navigator.of(context).pop();
   }

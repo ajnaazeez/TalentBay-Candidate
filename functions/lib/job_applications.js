@@ -6,11 +6,11 @@ exports.executeApplyJobTransaction = executeApplyJobTransaction;
 const admin = require("firebase-admin");
 const https_1 = require("firebase-functions/v2/https");
 const entitlement_1 = require("./entitlement");
-exports.MAX_WEEKLY_JOB_APPLICATIONS = 10;
+exports.MAX_WEEKLY_JOB_APPLICATIONS = null; // Unlimited job applications
 exports.ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000; // 7 days in milliseconds
 /**
- * Pure helper function to compute the candidate's effective weekly application quota
- * and determine whether an automatic weekly reset has occurred.
+ * Pure helper function to track the candidate's weekly application count for analytics
+ * and handle 7-day rolling window rollovers. Job applications are unlimited (`canApply: true`).
  * Does not perform I/O, purely deterministic and concurrency-safe.
  */
 function calculateWeeklyApplicationQuota(candidateData, nowTimestamp) {
@@ -35,18 +35,17 @@ function calculateWeeklyApplicationQuota(candidateData, nowTimestamp) {
         const resetAt = rawResetAt instanceof admin.firestore.Timestamp
             ? rawResetAt
             : admin.firestore.Timestamp.fromMillis(resetAtMillis);
-        const remaining = Math.max(0, exports.MAX_WEEKLY_JOB_APPLICATIONS - currentCount);
         return {
             currentCount,
             windowStart,
             resetAt,
             isNewWindow: false,
-            remaining,
-            canApply: currentCount < exports.MAX_WEEKLY_JOB_APPLICATIONS,
+            remaining: null,
+            canApply: true,
         };
     }
     // Otherwise: window has expired or has never been initialized.
-    // Automatically reset counter to 0 and establish a fresh 7-day rolling window.
+    // Automatically reset counter to 0 and establish a fresh 7-day rolling tracking window.
     const windowStart = nowTimestamp;
     const resetAt = admin.firestore.Timestamp.fromMillis(nowMillis + exports.ONE_WEEK_MS);
     return {
@@ -54,7 +53,7 @@ function calculateWeeklyApplicationQuota(candidateData, nowTimestamp) {
         windowStart,
         resetAt,
         isNewWindow: true,
-        remaining: exports.MAX_WEEKLY_JOB_APPLICATIONS,
+        remaining: null,
         canApply: true,
     };
 }
@@ -94,22 +93,16 @@ async function executeApplyJobTransaction(db, uid, params) {
             throw new https_1.HttpsError("not-found", "The specified job does not exist.");
         }
         const jobData = jobSnap.data() || {};
+        const jobStatus = (jobData.status || "").toString().trim().toLowerCase();
+        if (jobData.isActive === false ||
+            ["closed", "inactive", "archived", "paused", "deleted"].includes(jobStatus)) {
+            throw new https_1.HttpsError("failed-precondition", "This job is no longer accepting applications.");
+        }
         const authoritativeCompanyId = (jobData.companyId || params.companyId || "").toString().trim();
         const authoritativeRecruiterId = (jobData.recruiterId || params.recruiterId || "").toString().trim();
-        // 3. Evaluate weekly application window and limit
+        // 3. Track weekly application analytics window (no application cap enforced)
         const now = admin.firestore.Timestamp.now();
         const quota = calculateWeeklyApplicationQuota(candidateData, now);
-        if (!quota.canApply) {
-            const resetDate = quota.resetAt.toDate();
-            const formattedDate = resetDate.toLocaleDateString(undefined, {
-                weekday: "short",
-                month: "short",
-                day: "numeric",
-                hour: "2-digit",
-                minute: "2-digit",
-            });
-            throw new https_1.HttpsError("resource-exhausted", `Weekly application limit reached (${exports.MAX_WEEKLY_JOB_APPLICATIONS}/${exports.MAX_WEEKLY_JOB_APPLICATIONS}). Resets on ${formattedDate}.`);
-        }
         // 4. Prepare application document
         const isInvitedConversion = appSnap.exists && (((_b = appSnap.data()) === null || _b === void 0 ? void 0 : _b.applicationStatus) || "").toString().toLowerCase() === "invited";
         const candidateFullName = (candidateData.firstName
@@ -153,15 +146,15 @@ async function executeApplyJobTransaction(db, uid, params) {
             success: true,
             applicationId,
             weeklyApplicationsCount: nextCount,
-            remainingWeeklyApplications: exports.MAX_WEEKLY_JOB_APPLICATIONS - nextCount,
+            remainingWeeklyApplications: null,
             weeklyApplicationsResetAt: quota.resetAt.toDate().toISOString(),
         };
     });
 }
 /**
  * Cloud Function Callable: applyForJob (us-central1)
- * Enforces strict 10 applications per week limit per candidate, concurrency-safe atomic transactions,
- * automatic 7-day rolling window resets, and duplicate prevention.
+ * Allows unlimited job applications per candidate with concurrency-safe atomic transactions,
+ * analytics tracking, and strict duplicate application prevention.
  */
 exports.applyForJob = (0, https_1.onCall)({ region: "us-central1" }, async (request) => {
     if (!request.auth || !request.auth.uid) {

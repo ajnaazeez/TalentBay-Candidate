@@ -49,4 +49,16 @@ class CandidateController extends StreamNotifier<CandidateModel?> {
   Future<void> updateProfile(CandidateModel candidate) async {
     await _repository.updateCandidate(candidate);
   }
+
+  Future<void> updateProfileFields(
+    String uid,
+    Map<String, dynamic> fields, {
+    CandidateModel? updatedCandidate,
+  }) async {
+    await _repository.updateCandidateFields(
+      uid,
+      fields,
+      updatedCandidate: updatedCandidate,
+    );
+  }
 }

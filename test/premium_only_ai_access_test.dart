@@ -25,8 +25,8 @@ void main() {
       expect(freeCand.hasAssessmentAndCareerReadinessAccess, isFalse,
           reason: 'Free candidates must not have access to AI Assessment and Career Readiness');
       expect(freeCand.canApplyForWeeklyJob, isTrue,
-          reason: 'Free candidates can apply up to 10 jobs per week');
-      expect(freeCand.remainingWeeklyApplications, equals(7));
+          reason: 'Free candidates receive unlimited job applications');
+      expect(freeCand.remainingWeeklyApplications, isNull);
     });
 
     test('2. 7-day free trial candidate is strictly blocked from AI Assessment & Career Readiness', () {
@@ -51,8 +51,8 @@ void main() {
       expect(trialCand.hasAssessmentAndCareerReadinessAccess, isFalse,
           reason: 'Trial candidates must NOT have access to AI Skill Assessment or Career Readiness');
       expect(trialCand.canApplyForWeeklyJob, isTrue,
-          reason: 'Job applications follow weekly 10 allowance, not 7-day trial');
-      expect(trialCand.remainingWeeklyApplications, equals(5));
+          reason: 'All candidates receive unlimited job applications');
+      expect(trialCand.remainingWeeklyApplications, isNull);
     });
 
     test('3. Paid active subscriber has full access to AI Assessment & Career Readiness', () {
@@ -89,7 +89,7 @@ void main() {
       expect(expiredCand.hasAssessmentAndCareerReadinessAccess, isFalse,
           reason: 'Expired subscribers must not have access to AI Assessment & Career Readiness');
       expect(expiredCand.canApplyForWeeklyJob, isTrue,
-          reason: 'Free weekly 10 application limit still applies');
+          reason: 'All candidates receive unlimited job applications');
     });
 
     test('5. Cancelled paid subscription retains access until already-paid expiry date', () {

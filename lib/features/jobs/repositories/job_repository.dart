@@ -11,9 +11,14 @@ final jobRepositoryProvider = Provider<JobRepository>((ref) {
 
 class JobRepository {
   final FirebaseFirestore _firestore;
+  final FirebaseFunctions? _injectedFunctions;
   final Map<String, Map<String, dynamic>> _companyCache = {};
 
-  JobRepository(this._firestore);
+  JobRepository(this._firestore, {FirebaseFunctions? functions})
+      : _injectedFunctions = functions;
+
+  FirebaseFunctions get _functions =>
+      _injectedFunctions ?? FirebaseFunctions.instanceFor(region: 'us-central1');
 
   // Fetch all jobs and enrich with Company info
   Stream<List<JobModel>> getJobsStream() {
@@ -98,10 +103,9 @@ class JobRepository {
   }
 
   Future<void> applyToJob(JobApplicationModel application) async {
-    // 1. Primary: Server-side Cloud Function (atomic transaction, concurrency safe, strict 10/week rate limit)
+    // 1. Primary: Server-side Cloud Function (atomic transaction, concurrency safe, duplicate check)
     try {
-      final callable = FirebaseFunctions.instanceFor(region: 'us-central1')
-          .httpsCallable('applyForJob');
+      final callable = _functions.httpsCallable('applyForJob');
       await callable.call(<String, dynamic>{
         'jobId': application.jobId,
         'candidateId': application.candidateId,
@@ -112,10 +116,10 @@ class JobRepository {
       });
       return;
     } on FirebaseFunctionsException catch (fe) {
-      if (fe.code == 'resource-exhausted' ||
-          fe.code == 'already-exists' ||
+      if (fe.code == 'already-exists' ||
           fe.code == 'invalid-argument' ||
           fe.code == 'not-found' ||
+          fe.code == 'failed-precondition' ||
           fe.code == 'permission-denied' ||
           fe.code == 'unauthenticated') {
         throw Exception(fe.message ?? 'Application failed: ${fe.code}');
@@ -125,7 +129,7 @@ class JobRepository {
       debugPrint('[JobRepository] Cloud Function call failed, trying atomic transaction: $e');
     }
 
-    // 2. Resilient Fallback: Atomic client-side Firestore transaction enforcing identical 10/week limit
+    // 2. Resilient Fallback: Atomic client-side Firestore transaction (unlimited applications, duplicate check preserved)
     final candidateId = application.candidateId;
     final jobId = application.jobId;
     final applicationId = application.applicationId;
@@ -137,9 +141,8 @@ class JobRepository {
         if (!candidateSnap.exists || candidateSnap.data() == null) {
           throw Exception('Candidate profile not found.');
         }
-        final candidateData = candidateSnap.data()!;
 
-        // Duplicate check (Failed/duplicate applications do not consume quota)
+        // Duplicate check
         final appRef = _firestore.collection('job_applications').doc(applicationId);
         final appSnap = await transaction.get(appRef);
         if (appSnap.exists && appSnap.data() != null) {
@@ -162,54 +165,11 @@ class JobRepository {
           }
         }
 
-        // Calculate weekly quota and automatic reset
         final now = DateTime.now();
-        final rawResetAt = candidateData['weeklyApplicationsResetAt'];
-        DateTime? resetAt;
-        if (rawResetAt is Timestamp) {
-          resetAt = rawResetAt.toDate();
-        } else if (rawResetAt is String) {
-          resetAt = DateTime.tryParse(rawResetAt);
-        }
-
-        final isExpired = resetAt == null || now.isAfter(resetAt);
-        int currentCount = 0;
-        DateTime windowStart;
-        DateTime nextResetAt;
-
-        if (!isExpired) {
-          final rawCount = candidateData['weeklyApplicationsCount'];
-          currentCount = (rawCount is num) ? rawCount.toInt() : 0;
-          final rawStart = candidateData['weeklyApplicationsWindowStart'];
-          if (rawStart is Timestamp) {
-            windowStart = rawStart.toDate();
-          } else if (rawStart is String) {
-            windowStart = DateTime.tryParse(rawStart) ?? now;
-          } else {
-            windowStart = now;
-          }
-          nextResetAt = resetAt;
-        } else {
-          currentCount = 0;
-          windowStart = now;
-          nextResetAt = now.add(const Duration(days: 7));
-        }
-
-        if (currentCount >= 10) {
-          throw Exception(
-            'Weekly application limit reached (10/10). Resets on ${nextResetAt.toLocal().toString().split('.').first}.',
-          );
-        }
 
         // Save application
         transaction.set(appRef, appToSave.toMap());
-
-        // Atomically increment weekly usage
         transaction.update(candidateRef, {
-          'weeklyApplicationsCount': currentCount + 1,
-          'weeklyApplicationsWindowStart': windowStart.toIso8601String(),
-          'weeklyApplicationsResetAt': nextResetAt.toIso8601String(),
-          'lastApplicationAt': now.toIso8601String(),
           'lastUpdated': now.toIso8601String(),
         });
       });

@@ -110,6 +110,9 @@ class FirebaseErrorHandler {
       case 'invalid-verification-id':
       case 'session-expired':
         return 'This code has expired. Please request a new one.';
+      case 'user-token-expired':
+      case 'invalid-user-token':
+        return 'Your session has expired. Please sign in again.';
       case 'network-request-failed':
       case 'unavailable':
         return 'Network error. Check your connection and try again.';

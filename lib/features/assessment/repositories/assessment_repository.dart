@@ -6,6 +6,21 @@ final assessmentRepositoryProvider = Provider<AssessmentRepository>((ref) {
   return AssessmentRepository(FirebaseFirestore.instance);
 });
 
+/// Shared candidate assessments stream per uid so multiple JobCard widgets
+/// observe a single cached subscription instead of reopening Firestore streams on rebuild.
+final candidateAssessmentsProvider =
+    StreamProvider.autoDispose.family<List<AssessmentResult>, String>((
+  ref,
+  candidateId,
+) {
+  if (candidateId.isEmpty) {
+    return Stream.value(const <AssessmentResult>[]);
+  }
+  return ref
+      .watch(assessmentRepositoryProvider)
+      .getCandidateAssessments(candidateId);
+});
+
 class AssessmentRepository {
   final FirebaseFirestore _firestore;
 

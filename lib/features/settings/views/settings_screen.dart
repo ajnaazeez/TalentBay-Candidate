@@ -2,7 +2,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:cloud_functions/cloud_functions.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../core/theme/theme_provider.dart';
@@ -16,6 +15,12 @@ import '../../../core/theme/app_colors.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
+
+  static const String websiteUrl = 'https://www.waqtixllp.com/';
+  static const String privacyPolicyUrl =
+      'https://www.waqtixllp.com/privacy-and-policy';
+  static const String accountDeletionUrl =
+      'https://www.waqtixllp.com/account-deletion';
 
   @override
   ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
@@ -351,16 +356,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       iconColor: const Color(0xFFEF4444),
                       onTap: () => _launchAccountDeletion(),
                     ),
-                    const SizedBox(height: 8),
-                    _buildActionTile(
-                      context,
-                      isDark,
-                      title: 'Data Deletion Request',
-                      subtitle: 'Request deletion of specific data',
-                      icon: Icons.manage_accounts_outlined,
-                      iconColor: const Color(0xFFF59E0B),
-                      onTap: () => _launchDataDeletion(),
-                    ),
                   ],
                 ),
 
@@ -690,124 +685,146 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   void _showDeleteAccountDialog(BuildContext context) {
     final theme = Theme.of(context);
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: theme.scaffoldBackgroundColor,
-        surfaceTintColor: Colors.transparent,
-        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
-        title: const Text(
-          'DELETE ACCOUNT',
-          style: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.bold,
-            letterSpacing: 1.0,
-            color: Colors.red,
-          ),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'This action cannot be undone!',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: Colors.red,
-                fontSize: 14,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Deleting your account will permanently remove:',
-              style: TextStyle(
-                color: theme.colorScheme.onSurface.withOpacity(0.87),
-              ),
-            ),
-            const SizedBox(height: 8),
-            ...[
-              'Your profile information',
-              'All job applications',
-              'Chat history',
-              'All saved preferences',
-            ].map(
-              (item) => Padding(
-                padding: const EdgeInsets.only(left: 8, top: 4),
-                child: Row(
-                  children: [
-                    const Icon(Icons.close, color: Colors.red, size: 14),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        item,
-                        style: TextStyle(
-                          color: theme.colorScheme.onSurface.withOpacity(0.54),
-                          fontSize: 13,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            style: TextButton.styleFrom(
-              foregroundColor: theme.colorScheme.onSurface.withOpacity(0.54),
-            ),
-            child: const Text('CANCEL'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              Navigator.pop(context);
-              try {
-                await ref.read(authRepositoryProvider).deleteAccount();
-                if (context.mounted) {
-                  // Show success snackbar first
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: const Text('Account deleted successfully'),
-                      backgroundColor: theme.colorScheme.onSurface,
-                    ),
-                  );
+    final router = GoRouter.maybeOf(context);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    bool isDeleting = false;
 
-                  // Navigate to login screen and remove all previous routes
-                  // allowing the router to handle state changes if necessary,
-                  // but explicitly going to login ensures the user sees the right screen
-                  // even if the auth state stream has a delay.
-                  // However, since we deleted the user, the auth state stream should trigger
-                  // a redirect to login automatically in router.dart.
-                  // But to be safe and responsive:
-                  context.go('/login');
-                }
-              } catch (e) {
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('Error deleting account: $e'),
-                      backgroundColor: Colors.red,
-                    ),
-                  );
-                }
-              }
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.red,
-              foregroundColor: Colors.white,
-              elevation: 0,
-              shape: const RoundedRectangleBorder(
-                borderRadius: BorderRadius.zero,
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => PopScope(
+          canPop: !isDeleting,
+          child: AlertDialog(
+            backgroundColor: theme.scaffoldBackgroundColor,
+            surfaceTintColor: Colors.transparent,
+            shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
+            title: const Text(
+              'DELETE ACCOUNT',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 1.0,
+                color: Colors.red,
               ),
             ),
-            child: const Text(
-              'DELETE',
-              style: TextStyle(fontWeight: FontWeight.bold, letterSpacing: 1.0),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'This action cannot be undone!',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: Colors.red,
+                    fontSize: 14,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Deleting your account will permanently remove:',
+                  style: TextStyle(
+                    color: theme.colorScheme.onSurface.withOpacity(0.87),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                ...[
+                  'Your profile information',
+                  'All job applications',
+                  'Chat history',
+                  'All saved preferences',
+                ].map(
+                  (item) => Padding(
+                    padding: const EdgeInsets.only(left: 8, top: 4),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.close, color: Colors.red, size: 14),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            item,
+                            style: TextStyle(
+                              color: theme.colorScheme.onSurface.withOpacity(0.54),
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
+            actions: [
+              TextButton(
+                onPressed: isDeleting ? null : () => Navigator.pop(dialogContext),
+                style: TextButton.styleFrom(
+                  foregroundColor: theme.colorScheme.onSurface.withOpacity(0.54),
+                ),
+                child: const Text('CANCEL'),
+              ),
+              ElevatedButton(
+                onPressed: isDeleting
+                    ? null
+                    : () async {
+                        setDialogState(() {
+                          isDeleting = true;
+                        });
+                        try {
+                          await ref.read(authRepositoryProvider).deleteAccount();
+                          if (dialogContext.mounted) {
+                            Navigator.pop(dialogContext);
+                          }
+                          if (messenger != null && messenger.mounted) {
+                            messenger.showSnackBar(
+                              SnackBar(
+                                content: const Text('Account deleted successfully'),
+                                backgroundColor: theme.colorScheme.onSurface,
+                              ),
+                            );
+                          }
+                          if (mounted) {
+                            router?.go('/login');
+                          }
+                        } catch (e) {
+                          if (dialogContext.mounted) {
+                            Navigator.pop(dialogContext);
+                          }
+                          if (messenger != null && messenger.mounted) {
+                            messenger.showSnackBar(
+                              SnackBar(
+                                content: Text('Error deleting account: $e'),
+                                backgroundColor: Colors.red,
+                              ),
+                            );
+                          }
+                        }
+                      },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.red,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  shape: const RoundedRectangleBorder(
+                    borderRadius: BorderRadius.zero,
+                  ),
+                ),
+                child: isDeleting
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Text(
+                        'DELETE',
+                        style: TextStyle(fontWeight: FontWeight.bold, letterSpacing: 1.0),
+                      ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -837,7 +854,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Future<void> _launchWebsite() async {
-    final Uri websiteUri = Uri.parse('https://www.waqtixllp.com/');
+    final Uri websiteUri = Uri.parse(SettingsScreen.websiteUrl);
 
     try {
       if (!await launchUrl(websiteUri, mode: LaunchMode.externalApplication)) {
@@ -857,9 +874,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Future<void> _launchPrivacyPolicy() async {
-    final Uri privacyUri = Uri.parse(
-      'https://www.waqtixllp.com/privacy-and-policy',
-    );
+    final Uri privacyUri = Uri.parse(SettingsScreen.privacyPolicyUrl);
 
     try {
       if (!await launchUrl(privacyUri, mode: LaunchMode.externalApplication)) {
@@ -879,37 +894,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Future<void> _launchAccountDeletion() async {
-    final Uri uri = Uri.parse(
-      'https://www.waqtixllp.com/account-deletion',
-    );
+    final Uri uri = Uri.parse(SettingsScreen.accountDeletionUrl);
 
     try {
       if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Could not launch account deletion page')),
-          );
-        }
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Error: $e')));
-      }
-    }
-  }
-
-  Future<void> _launchDataDeletion() async {
-    final Uri uri = Uri.parse(
-      'https://www.waqtixllp.com/data-deletion',
-    );
-
-    try {
-      if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Could not launch data deletion page')),
           );
         }
       }

@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -36,7 +37,14 @@ class RoadmapStepItem {
 class CareerReadinessScreen extends ConsumerStatefulWidget {
   final String? jobId;
 
-  const CareerReadinessScreen({super.key, this.jobId});
+  @visibleForTesting
+  final JobModel? initialTargetJob;
+
+  const CareerReadinessScreen({
+    super.key,
+    this.jobId,
+    this.initialTargetJob,
+  });
 
   @override
   ConsumerState<CareerReadinessScreen> createState() =>
@@ -70,7 +78,8 @@ class _CareerReadinessScreenState
   @override
   void initState() {
     super.initState();
-    if (widget.jobId != null && widget.jobId!.isNotEmpty) {
+    _targetJob = widget.initialTargetJob;
+    if (_targetJob == null && widget.jobId != null && widget.jobId!.isNotEmpty) {
       _loadJobDetails(widget.jobId!);
     }
   }
@@ -665,28 +674,116 @@ class _CareerReadinessScreenState
     );
   }
 
+  ({Color background, Color foreground}) _resolveScoreBadgeColors(
+    double score,
+    bool isDark,
+  ) {
+    if (score >= 75) {
+      return (
+        background: isDark ? const Color(0xFF14532D) : const Color(0xFFDCFCE7),
+        foreground: isDark ? AppColors.successDark : AppColors.successLight,
+      );
+    }
+    if (score >= 50) {
+      return (
+        background: isDark ? const Color(0xFF1E3A8A) : const Color(0xFFDBEAFE),
+        foreground: isDark ? AppColors.accentDark : AppColors.primaryLight,
+      );
+    }
+    return (
+      background: isDark ? const Color(0xFF3B2D13) : const Color(0xFFFEF3C7),
+      foreground: isDark ? AppColors.orangeAccentDark : const Color(0xFFB45309),
+    );
+  }
+
+  ({Color background, Color foreground, String label, String reason})
+      _resolveSkillPriorityStyle(
+    double? score,
+    bool isUnassessed,
+    bool isDark,
+  ) {
+    if (isUnassessed) {
+      return (
+        background: isDark ? const Color(0xFF3B2D13) : const Color(0xFFFEF3C7),
+        foreground: isDark ? AppColors.orangeAccentDark : const Color(0xFFB45309),
+        label: 'Not assessed yet',
+        reason:
+            'Required for this role but not evaluated yet. Assess to establish baseline.',
+      );
+    }
+    final s = score ?? 0;
+    if (s >= 80) {
+      return (
+        background: isDark ? const Color(0xFF14532D) : const Color(0xFFDCFCE7),
+        foreground: isDark ? AppColors.successDark : AppColors.successLight,
+        label: 'Already strong',
+        reason:
+            'Great score! Review advanced practical topics to keep skills sharp.',
+      );
+    }
+    if (s >= 60) {
+      return (
+        background: isDark ? const Color(0xFF1E3A8A) : const Color(0xFFDBEAFE),
+        foreground: isDark ? AppColors.accentDark : AppColors.primaryLight,
+        label: 'Good start',
+        reason:
+            'Solid foundation. Practice practical scenarios to boost your confidence.',
+      );
+    }
+    return (
+      background: isDark ? const Color(0xFF451A03) : const Color(0xFFFFEDD5),
+      foreground: isDark ? AppColors.orangeAccentDark : const Color(0xFFC2410C),
+      label: 'Needs improvement',
+      reason: 'This is one of your priority focus areas to strengthen.',
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final user = FirebaseAuth.instance.currentUser;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final candidate = ref.watch(candidateControllerProvider).value;
+    final uid = (Firebase.apps.isNotEmpty
+            ? FirebaseAuth.instance.currentUser?.uid
+            : null) ??
+        candidate?.uid;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
 
-    final bgColor = isDark ? const Color(0xFF121212) : const Color(0xFFF8FAFC);
-    final cardColor = isDark ? const Color(0xFF1E242B) : Colors.white;
-    final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
+    final bgColor = theme.scaffoldBackgroundColor;
+    final cardColor = isDark ? AppColors.cardDark : AppColors.cardLight;
+    final nestedSurfaceColor =
+        isDark ? AppColors.backgroundDark : AppColors.surfaceLight;
+    final textColor = theme.colorScheme.onSurface;
     final subTextColor =
-        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
-    final borderColor =
-        isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0);
+        isDark ? AppColors.textSubDark : AppColors.textSubLight;
+    final borderColor = isDark ? AppColors.borderDark : AppColors.borderLight;
 
-    if (user == null) {
+    if (uid == null) {
       return Scaffold(
-        appBar: AppBar(title: const Text('Prepare for Role')),
-        body: const Center(child: Text('Please log in to view performance.')),
+        backgroundColor: bgColor,
+        appBar: AppBar(
+          title: Text(
+            'Prepare for Role',
+            style: TextStyle(
+              color: textColor,
+              fontWeight: FontWeight.bold,
+              fontSize: 18,
+            ),
+          ),
+          backgroundColor: bgColor,
+          elevation: 0,
+          scrolledUnderElevation: 0,
+          iconTheme: IconThemeData(color: textColor),
+        ),
+        body: Center(
+          child: Text(
+            'Please log in to view performance.',
+            style: TextStyle(color: textColor),
+          ),
+        ),
       );
     }
 
     final repo = ref.watch(assessmentRepositoryProvider);
-    final candidate = ref.watch(candidateControllerProvider).value;
 
     if (_isLoadingJob) {
       return Scaffold(
@@ -700,8 +797,9 @@ class _CareerReadinessScreenState
               fontSize: 18,
             ),
           ),
-          backgroundColor: cardColor,
+          backgroundColor: bgColor,
           elevation: 0,
+          scrolledUnderElevation: 0,
           iconTheme: IconThemeData(color: textColor),
         ),
         body: const Center(child: CircularProgressIndicator()),
@@ -719,12 +817,13 @@ class _CareerReadinessScreenState
             fontSize: 18,
           ),
         ),
-        backgroundColor: cardColor,
+        backgroundColor: bgColor,
         elevation: 0,
+        scrolledUnderElevation: 0,
         iconTheme: IconThemeData(color: textColor),
       ),
       body: StreamBuilder<List<AssessmentResult>>(
-        stream: repo.getCandidateAssessments(user.uid),
+        stream: repo.getCandidateAssessments(uid),
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting &&
               !snapshot.hasData) {
@@ -793,13 +892,15 @@ class _CareerReadinessScreenState
                               color: AppColors.primaryBrand,
                             ),
                             const SizedBox(width: 8),
-                            const Text(
-                              'PREMIUM REQUIRED',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w900,
-                                color: AppColors.primaryBrand,
-                                letterSpacing: 0.5,
+                            const Expanded(
+                              child: Text(
+                                'PREMIUM REQUIRED',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w900,
+                                  color: AppColors.primaryBrand,
+                                  letterSpacing: 0.5,
+                                ),
                               ),
                             ),
                           ],
@@ -887,6 +988,7 @@ class _CareerReadinessScreenState
                   context,
                   skillScores: skillScores,
                   cardColor: cardColor,
+                  nestedSurfaceColor: nestedSurfaceColor,
                   borderColor: borderColor,
                   textColor: textColor,
                   subTextColor: subTextColor,
@@ -933,19 +1035,8 @@ class _CareerReadinessScreenState
     required bool isDark,
   }) {
     final displayScore = jobTitle != null ? matchScore : overallReadiness;
-
-    Color badgeBg;
-    Color badgeFg;
-    if (displayScore >= 75) {
-      badgeBg = const Color(0xFFDCFCE7);
-      badgeFg = const Color(0xFF15803D);
-    } else if (displayScore >= 50) {
-      badgeBg = const Color(0xFFE0F2FE);
-      badgeFg = const Color(0xFF0369A1);
-    } else {
-      badgeBg = const Color(0xFFFEF3C7);
-      badgeFg = const Color(0xFFB45309);
-    }
+    final primaryAccent = Theme.of(context).colorScheme.primary;
+    final badgeStyle = _resolveScoreBadgeColors(displayScore, isDark);
 
     return Container(
       width: double.infinity,
@@ -956,7 +1047,7 @@ class _CareerReadinessScreenState
         border: Border.all(color: borderColor),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(isDark ? 0.2 : 0.04),
+            color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.04),
             blurRadius: 10,
             offset: const Offset(0, 4),
           ),
@@ -977,7 +1068,7 @@ class _CareerReadinessScreenState
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
-                        color: AppColors.primaryBrand,
+                        color: primaryAccent,
                         letterSpacing: 0.8,
                       ),
                     ),
@@ -999,12 +1090,12 @@ class _CareerReadinessScreenState
                 ),
               ),
 
-              // Match / Readiness Score Ring
+              // Match / Readiness Score Badge
               Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
-                  color: badgeBg,
+                  color: badgeStyle.background,
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Column(
@@ -1014,7 +1105,7 @@ class _CareerReadinessScreenState
                       style: TextStyle(
                         fontSize: 20,
                         fontWeight: FontWeight.w900,
-                        color: badgeFg,
+                        color: badgeStyle.foreground,
                       ),
                     ),
                     Text(
@@ -1022,7 +1113,7 @@ class _CareerReadinessScreenState
                       style: TextStyle(
                         fontSize: 8,
                         fontWeight: FontWeight.w800,
-                        color: badgeFg,
+                        color: badgeStyle.foreground,
                         letterSpacing: 0.5,
                       ),
                     ),
@@ -1102,8 +1193,10 @@ class _CareerReadinessScreenState
     String topSkill;
     String topScoreLabel;
     String recommendation;
+    double? topSkillScore;
+    final bool topIsUnassessed = unassessedSkills.isNotEmpty;
 
-    if (unassessedSkills.isNotEmpty) {
+    if (topIsUnassessed) {
       topSkill = unassessedSkills.first;
       topScoreLabel = 'Not assessed yet';
       recommendation =
@@ -1112,27 +1205,101 @@ class _CareerReadinessScreenState
       final sortedAssessed = skillScores.entries.toList()
         ..sort((a, b) => a.value.compareTo(b.value));
       topSkill = sortedAssessed.first.key;
-      topScoreLabel = '${sortedAssessed.first.value.toInt()}%';
+      topSkillScore = sortedAssessed.first.value;
+      topScoreLabel = '${topSkillScore.toInt()}%';
       recommendation =
           'Start with core concepts and fundamental topics to quickly raise your score.';
+    }
+
+    final theme = Theme.of(context);
+    final primaryAccent = theme.colorScheme.primary;
+    final onPrimary = theme.colorScheme.onPrimary;
+    final statusStyle =
+        _resolveSkillPriorityStyle(topSkillScore, topIsUnassessed, isDark);
+
+    const double buttonHeight = 44;
+    const double buttonGap = 10;
+    const double buttonRadius = 8;
+    const buttonTextStyle = TextStyle(
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+    );
+
+    Widget buildViewPlanButton() {
+      return SizedBox(
+        height: buttonHeight,
+        child: ElevatedButton(
+          key: const Key('recommended_view_plan_button'),
+          onPressed: () => _scrollToRoadmap(topSkill),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: primaryAccent,
+            foregroundColor: onPrimary,
+            elevation: 0,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            minimumSize: const Size(0, buttonHeight),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(buttonRadius),
+            ),
+            textStyle: buttonTextStyle,
+          ),
+          child: const FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text('View Plan', maxLines: 1, softWrap: false),
+          ),
+        ),
+      );
+    }
+
+    Widget buildStartLearningPlanButton() {
+      return SizedBox(
+        height: buttonHeight,
+        child: OutlinedButton(
+          key: const Key('recommended_start_learning_plan_button'),
+          onPressed: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => AssessmentScreen(
+                  skill: topSkill,
+                  difficulty: 'Medium',
+                ),
+              ),
+            );
+          },
+          style: OutlinedButton.styleFrom(
+            foregroundColor: textColor,
+            backgroundColor: cardColor,
+            side: BorderSide(color: borderColor),
+            elevation: 0,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            minimumSize: const Size(0, buttonHeight),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(buttonRadius),
+            ),
+            textStyle: buttonTextStyle,
+          ),
+          child: const FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text('Start Learning Plan', maxLines: 1, softWrap: false),
+          ),
+        ),
+      );
     }
 
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: isDark
-              ? [const Color(0xFF0F2B3C), const Color(0xFF1E242B)]
-              : [const Color(0xFFEFF6FF), Colors.white],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
+        color: cardColor,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: AppColors.primaryBrand.withOpacity(0.3),
-          width: 1.5,
-        ),
+        border: Border.all(color: borderColor),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.04),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1143,15 +1310,15 @@ class _CareerReadinessScreenState
                 padding:
                     const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
-                  color: AppColors.primaryBrand,
+                  color: primaryAccent,
                   borderRadius: BorderRadius.circular(6),
                 ),
-                child: const Text(
+                child: Text(
                   'START HERE',
                   style: TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.w800,
-                    color: Colors.white,
+                    color: onPrimary,
                     letterSpacing: 0.8,
                   ),
                 ),
@@ -1163,7 +1330,7 @@ class _CareerReadinessScreenState
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    color: AppColors.primaryBrand,
+                    color: subTextColor,
                   ),
                 ),
               ),
@@ -1173,27 +1340,30 @@ class _CareerReadinessScreenState
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                topSkill,
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: textColor,
+              Expanded(
+                child: Text(
+                  topSkill,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: textColor,
+                  ),
                 ),
               ),
+              const SizedBox(width: 8),
               Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
-                  color: AppColors.primaryBrand.withOpacity(0.1),
+                  color: statusStyle.background,
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(
                   topScoreLabel,
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 11,
                     fontWeight: FontWeight.bold,
-                    color: AppColors.primaryBrand,
+                    color: statusStyle.foreground,
                   ),
                 ),
               ),
@@ -1205,50 +1375,30 @@ class _CareerReadinessScreenState
             style: TextStyle(fontSize: 12, color: subTextColor),
           ),
           const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => AssessmentScreen(
-                          skill: topSkill,
-                          difficulty: 'Medium',
-                        ),
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.assignment_turned_in_outlined, size: 16),
-                  label: const Text(
-                    'Start Learning Plan',
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.primaryBrand,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 10),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton(
-                onPressed: () => _scrollToRoadmap(topSkill),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: AppColors.primaryBrand,
-                  side: BorderSide(color: AppColors.primaryBrand.withOpacity(0.4)),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                ),
-                child: const Text('View Plan', style: TextStyle(fontSize: 12)),
-              ),
-            ],
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+              final shouldStack = constraints.maxWidth < 270 || textScale > 1.3;
+
+              if (shouldStack) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    buildViewPlanButton(),
+                    const SizedBox(height: buttonGap),
+                    buildStartLearningPlanButton(),
+                  ],
+                );
+              }
+
+              return Row(
+                children: [
+                  Expanded(child: buildViewPlanButton()),
+                  const SizedBox(width: buttonGap),
+                  Expanded(child: buildStartLearningPlanButton()),
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -1276,14 +1426,17 @@ class _CareerReadinessScreenState
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              'Your Preparation Priorities',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: textColor,
+            Expanded(
+              child: Text(
+                'Your Preparation Priorities',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: textColor,
+                ),
               ),
             ),
+            const SizedBox(width: 8),
             Text(
               'Sorted by priority',
               style: TextStyle(fontSize: 11, color: subTextColor),
@@ -1342,39 +1495,12 @@ class _CareerReadinessScreenState
     required Color subTextColor,
     required bool isDark,
   }) {
-    String statusLabel;
-    Color statusBg;
-    Color statusFg;
-    String reasonText;
-
-    if (isUnassessed) {
-      statusLabel = 'Not assessed yet';
-      statusBg = isDark ? const Color(0xFF3B2D13) : const Color(0xFFFEF3C7);
-      statusFg = isDark ? const Color(0xFFFDE68A) : const Color(0xFFD97706);
-      reasonText =
-          'Required for this role but not evaluated yet. Assess to establish baseline.';
-    } else {
-      final s = score!;
-      if (s >= 80) {
-        statusLabel = 'Already strong';
-        statusBg = isDark ? const Color(0xFF14532D) : const Color(0xFFDCFCE7);
-        statusFg = isDark ? const Color(0xFF86EFAC) : const Color(0xFF15803D);
-        reasonText =
-            'Great score! Review advanced practical topics to keep skills sharp.';
-      } else if (s >= 60) {
-        statusLabel = 'Good start';
-        statusBg = isDark ? const Color(0xFF1E3A8A) : const Color(0xFFDBEAFE);
-        statusFg = isDark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8);
-        reasonText =
-            'Solid foundation. Practice practical scenarios to boost your confidence.';
-      } else {
-        statusLabel = 'Needs improvement';
-        statusBg = isDark ? const Color(0xFF451A03) : const Color(0xFFFFEDD5);
-        statusFg = isDark ? const Color(0xFFFDBA74) : const Color(0xFFC2410C);
-        reasonText =
-            'This is one of your priority focus areas to strengthen.';
-      }
-    }
+    final statusStyle =
+        _resolveSkillPriorityStyle(score, isUnassessed, isDark);
+    final statusLabel = statusStyle.label;
+    final statusBg = statusStyle.background;
+    final statusFg = statusStyle.foreground;
+    final reasonText = statusStyle.reason;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -1405,21 +1531,25 @@ class _CareerReadinessScreenState
                         ),
                       ),
                     ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: statusBg,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        statusLabel,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                          color: statusFg,
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: statusBg,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          statusLabel,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: statusFg,
+                          ),
                         ),
                       ),
                     ),
@@ -1465,6 +1595,7 @@ class _CareerReadinessScreenState
     BuildContext context, {
     required Map<String, double> skillScores,
     required Color cardColor,
+    required Color nestedSurfaceColor,
     required Color borderColor,
     required Color textColor,
     required Color subTextColor,
@@ -1476,12 +1607,14 @@ class _CareerReadinessScreenState
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              'AI Step-by-Step Roadmap',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: textColor,
+            Expanded(
+              child: Text(
+                'AI Step-by-Step Roadmap',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: textColor,
+                ),
               ),
             ),
             if (_aiGuidance != null)
@@ -1582,7 +1715,7 @@ class _CareerReadinessScreenState
               margin: const EdgeInsets.only(bottom: 16),
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
+                color: nestedSurfaceColor,
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: borderColor),
               ),
@@ -1647,7 +1780,10 @@ class _CareerReadinessScreenState
                   color: cardColor,
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(
-                    color: AppColors.primaryBrand.withOpacity(0.4),
+                    color: Theme.of(context)
+                        .colorScheme
+                        .primary
+                        .withValues(alpha: 0.35),
                     width: 1.5,
                   ),
                 ),
@@ -1708,7 +1844,7 @@ class _CareerReadinessScreenState
                       return _buildStepCard(
                         context,
                         step: step,
-                        cardColor: cardColor,
+                        cardColor: nestedSurfaceColor,
                         borderColor: borderColor,
                         textColor: textColor,
                         subTextColor: subTextColor,
@@ -1757,7 +1893,7 @@ class _CareerReadinessScreenState
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF15191E) : const Color(0xFFF8FAFC),
+        color: cardColor,
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: borderColor),
       ),
@@ -1870,12 +2006,13 @@ class _CareerReadinessScreenState
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: Colors.green.shade50,
+                  color: (isDark ? AppColors.successDark : AppColors.successLight)
+                      .withValues(alpha: 0.14),
                   shape: BoxShape.circle,
                 ),
                 child: Icon(
                   Icons.trending_up_rounded,
-                  color: Colors.green.shade700,
+                  color: isDark ? AppColors.successDark : AppColors.successLight,
                   size: 20,
                 ),
               ),

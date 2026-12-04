@@ -1,4 +1,5 @@
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -23,13 +24,59 @@ class JobDetailsScreen extends ConsumerStatefulWidget {
 
 class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
   bool _isApplying = false;
+  Future<JobModel?>? _jobFuture;
   Stream<JobApplicationModel?>? _applicationStream;
-  String _lastCandidateId = '';
+  String _lastApplicationKey = '';
+  Stream<List<JobModel>>? _relatedJobsStream;
+  Stream<List<JobApplicationModel>>? _candidateApplicationsStream;
+  String? _applicationsCandidateId;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.job == null) {
+      _jobFuture = ref.read(jobRepositoryProvider).getJob(widget.jobId);
+    }
+    _relatedJobsStream = ref.read(jobRepositoryProvider).getJobsStream();
+  }
+
+  @override
+  void didUpdateWidget(covariant JobDetailsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.jobId != oldWidget.jobId ||
+        (widget.job == null && oldWidget.job != null)) {
+      _jobFuture = widget.job == null
+          ? ref.read(jobRepositoryProvider).getJob(widget.jobId)
+          : null;
+      _applicationStream = null;
+      _lastApplicationKey = '';
+    }
+  }
+
+  Stream<List<JobApplicationModel>> _getCandidateApplicationsStream(
+    String? candidateId,
+  ) {
+    final normalizedUid = candidateId ?? '';
+    if (_candidateApplicationsStream == null ||
+        _applicationsCandidateId != normalizedUid) {
+      _applicationsCandidateId = normalizedUid;
+      _candidateApplicationsStream = normalizedUid.isNotEmpty
+          ? ref.read(jobRepositoryProvider).getCandidateApplications(normalizedUid)
+          : Stream<List<JobApplicationModel>>.value(
+              const <JobApplicationModel>[],
+            ).asBroadcastStream();
+    }
+    return _candidateApplicationsStream!;
+  }
+
+  String get _currentFirebaseUid => Firebase.apps.isNotEmpty
+      ? (FirebaseAuth.instance.currentUser?.uid ?? '')
+      : '';
 
   void _applyToJob(JobModel job, String candidateId) async {
     final effectiveCandidateId = candidateId.isNotEmpty
         ? candidateId
-        : (FirebaseAuth.instance.currentUser?.uid ?? '');
+        : _currentFirebaseUid;
 
     if (effectiveCandidateId.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -39,21 +86,6 @@ class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
     }
 
     final candidate = ref.read(candidateControllerProvider).value;
-    if (candidate != null && !candidate.canApplyForWeeklyJob) {
-      final resetDate = candidate.weeklyApplicationsResetAt;
-      final formattedReset = resetDate != null
-          ? '${resetDate.day}/${resetDate.month}/${resetDate.year}'
-          : 'next week';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Weekly limit reached (10/10 applications used). Resets on $formattedReset.',
-          ),
-          backgroundColor: Colors.amber[900],
-        ),
-      );
-      return;
-    }
 
     setState(() {
       _isApplying = true;
@@ -130,8 +162,10 @@ class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
       return _buildJobContent(context, ref, widget.job!);
     }
 
+    _jobFuture ??= ref.read(jobRepositoryProvider).getJob(widget.jobId);
+
     return FutureBuilder<JobModel?>(
-      future: ref.read(jobRepositoryProvider).getJob(widget.jobId),
+      future: _jobFuture,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Scaffold(
@@ -166,14 +200,12 @@ class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
 
   Widget _buildJobContent(BuildContext context, WidgetRef ref, JobModel job) {
     final candidateState = ref.watch(candidateControllerProvider);
-    final candidateId =
-        candidateState.value?.uid ??
-        FirebaseAuth.instance.currentUser?.uid ??
-        '';
+    final candidateId = candidateState.value?.uid ?? _currentFirebaseUid;
 
     // Check if applied (Cache the stream to avoid StreamBuilder resets on setState)
-    if (_applicationStream == null || _lastCandidateId != candidateId) {
-      _lastCandidateId = candidateId;
+    final applicationKey = '${job.jobId}::$candidateId';
+    if (_applicationStream == null || _lastApplicationKey != applicationKey) {
+      _lastApplicationKey = applicationKey;
       _applicationStream = ref
           .read(jobRepositoryProvider)
           .getApplicationStatus(job.jobId, candidateId);
@@ -286,6 +318,7 @@ class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
                                 child: Image.network(
                                   job.companyLogoUrl!,
                                   fit: BoxFit.cover,
+                                  gaplessPlayback: true,
                                 ),
                               )
                             : Icon(Icons.business, color: textColor, size: 30),
@@ -453,7 +486,7 @@ class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
                   // Related Jobs
                   _buildSectionTitle(context, 'RELATED JOBS'),
                   const SizedBox(height: 16),
-                  _buildRelatedJobs(context, ref, job),
+                  _buildRelatedJobs(context, job, candidateState.value?.uid),
 
                   const SizedBox(height: 120), // Bottom padding for FAB
                 ],
@@ -488,18 +521,12 @@ class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
 
             final hasActuallyApplied = application != null && status != 'invited';
             final hasActuallyBeenInvited = application != null && status == 'invited';
-            final isUnauthenticated = candidateId.isEmpty && FirebaseAuth.instance.currentUser == null;
-
-            final candidate = candidateState.value;
-            final usedApps = candidate?.effectiveWeeklyApplicationsCount ?? 0;
-            final remainingApps = candidate?.remainingWeeklyApplications ?? 10;
-            final isWeeklyLimitReached = candidate != null && !candidate.canApplyForWeeklyJob;
+            final isUnauthenticated = candidateId.isEmpty && _currentFirebaseUid.isEmpty;
 
             final canApply =
                 candidateId.isNotEmpty &&
                 !hasActuallyApplied &&
-                !_isApplying &&
-                (!isWeeklyLimitReached || hasActuallyBeenInvited);
+                !_isApplying;
 
             Color buttonColor = AppColors.primaryBrand;
             Color textColor = Colors.white;
@@ -518,72 +545,16 @@ class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
               buttonColor = isDark ? Colors.grey[900]! : Colors.grey[300]!;
               textColor = isDark ? Colors.grey[600]! : Colors.grey[500]!;
               buttonText = 'APPLIED';
-            } else if (isWeeklyLimitReached) {
-              buttonColor = isDark ? Colors.grey[900]! : Colors.grey[300]!;
-              textColor = isDark ? Colors.grey[600]! : Colors.grey[500]!;
-              buttonText = 'LIMIT REACHED (10/10)';
             } else if (isWaiting && candidateId.isEmpty) {
               buttonColor = isDark ? Colors.grey[900]! : Colors.grey[300]!;
               textColor = isDark ? Colors.grey[600]! : Colors.grey[500]!;
               buttonText = 'LOADING...';
             }
 
-            final resetDate = candidate?.weeklyApplicationsResetAt;
-            final formattedReset = resetDate != null
-                ? '${resetDate.day}/${resetDate.month}/${resetDate.year}'
-                : 'next week';
-
             return Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (candidateId.isNotEmpty && !hasActuallyApplied)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: isWeeklyLimitReached
-                            ? (isDark ? Colors.amber[900]!.withValues(alpha: 0.2) : Colors.amber[50])
-                            : (isDark ? Colors.grey[900]! : Colors.grey[100]!),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: isWeeklyLimitReached
-                              ? (isDark ? Colors.amber[800]! : Colors.amber[300]!)
-                              : (isDark ? Colors.grey[800]! : Colors.grey[300]!),
-                          width: 1,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            isWeeklyLimitReached
-                                ? Icons.hourglass_empty_rounded
-                                : Icons.assignment_outlined,
-                            size: 14,
-                            color: isWeeklyLimitReached
-                                ? (isDark ? Colors.amber[300] : Colors.amber[900])
-                                : AppColors.primaryBrand,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              isWeeklyLimitReached
-                                  ? 'Weekly limit reached: 10 of 10 used (0 remaining). Resets $formattedReset'
-                                  : 'Weekly Applications: $usedApps of 10 used ($remainingApps remaining)',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: isWeeklyLimitReached
-                                    ? (isDark ? Colors.amber[300] : Colors.amber[900])
-                                    : (isDark ? Colors.grey[300] : Colors.grey[800]),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
                 Row(
                   children: [
                     SizedBox(
@@ -836,14 +807,20 @@ class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
     );
   }
 
-  Widget _buildRelatedJobs(BuildContext context, WidgetRef ref, JobModel currentJob) {
-    final candidateState = ref.watch(candidateControllerProvider);
+  Widget _buildRelatedJobs(
+    BuildContext context,
+    JobModel currentJob,
+    String? candidateUid,
+  ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    _relatedJobsStream ??= ref.read(jobRepositoryProvider).getJobsStream();
+    final applicationsStream = _getCandidateApplicationsStream(candidateUid);
 
     return StreamBuilder<List<JobModel>>(
-      stream: ref.watch(jobRepositoryProvider).getJobsStream(),
+      stream: _relatedJobsStream,
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
+        if (!snapshot.hasData &&
+            snapshot.connectionState == ConnectionState.waiting) {
           return const Padding(
             padding: EdgeInsets.symmetric(vertical: 20),
             child: Center(
@@ -861,18 +838,18 @@ class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
         }
 
         final allJobs = snapshot.data!;
-        
+
         var relatedJobs = allJobs.where((j) => j.jobId != currentJob.jobId).toList();
-        
+
         relatedJobs.sort((a, b) {
           int scoreA = 0;
           int scoreB = 0;
           if (a.roleName.toLowerCase() == currentJob.roleName.toLowerCase()) scoreA += 2;
           if (a.companyId == currentJob.companyId) scoreA += 1;
-          
+
           if (b.roleName.toLowerCase() == currentJob.roleName.toLowerCase()) scoreB += 2;
           if (b.companyId == currentJob.companyId) scoreB += 1;
-          
+
           return scoreB.compareTo(scoreA);
         });
 
@@ -891,35 +868,33 @@ class _JobDetailsScreenState extends ConsumerState<JobDetailsScreen> {
           );
         }
 
-        final uid = candidateState.value?.uid;
         return StreamBuilder<List<JobApplicationModel>>(
-          stream: uid != null
-              ? ref.watch(jobRepositoryProvider).getCandidateApplications(uid)
-              : Stream.value([]),
+          stream: applicationsStream,
           builder: (context, appSnapshot) {
-             final applications = appSnapshot.data ?? [];
-             final appliedJobIds = applications.map((a) => a.jobId).toSet();
+            final applications = appSnapshot.data ?? const <JobApplicationModel>[];
+            final appliedJobIds = applications.map((a) => a.jobId).toSet();
 
-             return Column(
-               children: displayJobs.map((relatedJob) {
-                 final isApplied = appliedJobIds.contains(relatedJob.jobId);
-                 return JobCard(
-                   job: relatedJob,
-                   isApplied: isApplied,
-                   onTap: () {
-                     Navigator.push(
-                       context,
-                       MaterialPageRoute(
-                         builder: (context) => JobDetailsScreen(
-                           job: relatedJob,
-                           jobId: relatedJob.jobId,
-                         ),
-                       ),
-                     );
-                   },
-                 );
-               }).toList(),
-             );
+            return Column(
+              children: displayJobs.map((relatedJob) {
+                final isApplied = appliedJobIds.contains(relatedJob.jobId);
+                return JobCard(
+                  key: ValueKey<String>(relatedJob.jobId),
+                  job: relatedJob,
+                  isApplied: isApplied,
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => JobDetailsScreen(
+                          job: relatedJob,
+                          jobId: relatedJob.jobId,
+                        ),
+                      ),
+                    );
+                  },
+                );
+              }).toList(),
+            );
           },
         );
       },

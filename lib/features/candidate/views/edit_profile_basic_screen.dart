@@ -823,7 +823,10 @@ class _EditProfileBasicScreenState
 
     try {
       final uid = FirebaseAuth.instance.currentUser?.uid;
-      if (uid != null) {
+      final existingNormalizedPhone =
+          PhoneUtils.normalizeE164(currentCandidate.phoneNumber ?? '');
+      if (uid != null &&
+          (phoneJustVerified || existingNormalizedPhone != finalPhone)) {
         await ref.read(authRepositoryProvider).syncPhoneToAccount(
               uid: uid,
               phoneNumber: finalPhone,
@@ -831,8 +834,25 @@ class _EditProfileBasicScreenState
       }
       await ref
           .read(candidateControllerProvider.notifier)
-          .updateProfile(updatedCandidate);
-    } catch (e) {
+          .updateProfileFields(
+            updatedCandidate.uid,
+            {
+              'firstName': updatedCandidate.firstName,
+              'lastName': updatedCandidate.lastName,
+              'phoneNumber': updatedCandidate.phoneNumber,
+              'phoneDigits': PhoneUtils.lastTenDigits(updatedCandidate.phoneNumber),
+              'currentLocation': updatedCandidate.currentLocation?.toMap(),
+              'dob': updatedCandidate.dob?.toIso8601String(),
+              'gender': updatedCandidate.gender,
+              'nationality': updatedCandidate.nationality,
+              'designation': updatedCandidate.designation,
+              'linkedinProfile': updatedCandidate.linkedinProfile,
+              'languages': updatedCandidate.languages,
+            },
+            updatedCandidate: updatedCandidate,
+          );
+    } catch (e, st) {
+      debugPrint('[EditProfileBasicScreen] _updateProfile failed: $e\n$st');
       _showMessage(FirebaseErrorHandler.getMessage(e), isError: true);
       return;
     }

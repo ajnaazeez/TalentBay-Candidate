@@ -75,7 +75,7 @@ class CandidateModel {
   final String? appleSubscriptionId;
   final Map<String, dynamic>? latestGeneratedCv;
 
-  // Weekly Job Application Limits (Max 10 applications per 7-day rolling window)
+  // Non-blocking job application analytics & timestamps
   final int weeklyApplicationsCount;
   final DateTime? weeklyApplicationsWindowStart;
   final DateTime? weeklyApplicationsResetAt;
@@ -93,32 +93,27 @@ class CandidateModel {
   /// Free and 7-day trial candidates do not have access.
   bool get hasAssessmentAndCareerReadinessAccess => hasActivePaidPremium;
 
-  /// Maximum job applications allowed per week across all candidate accounts.
-  static const int maxWeeklyApplications = 10;
+  /// Job applications are unlimited across all candidate accounts (no weekly limit).
+  static const int? maxWeeklyApplications = null;
 
-  /// Checks if the candidate's current weekly application window has expired.
+  /// Checks if the candidate's current weekly analytics window has expired.
   bool get isWeeklyApplicationWindowExpired {
     if (weeklyApplicationsResetAt == null) return true;
     return DateTime.now().isAfter(weeklyApplicationsResetAt!);
   }
 
-  /// Returns effective count of applications used in current weekly window.
+  /// Returns effective count of applications recorded in the current weekly tracking window.
   /// Automatically resets to 0 if the 7-day window has expired.
   int get effectiveWeeklyApplicationsCount {
     if (isWeeklyApplicationWindowExpired) return 0;
     return weeklyApplicationsCount;
   }
 
-  /// Returns remaining job applications available for the current week.
-  int get remainingWeeklyApplications {
-    final remaining = maxWeeklyApplications - effectiveWeeklyApplicationsCount;
-    return remaining < 0 ? 0 : remaining;
-  }
+  /// Job applications are unlimited; returns null to represent no cap.
+  int? get remainingWeeklyApplications => null;
 
-  /// Returns true if the candidate has not exhausted their 10 weekly applications.
-  bool get canApplyForWeeklyJob {
-    return remainingWeeklyApplications > 0;
-  }
+  /// Always true: candidates can apply to unlimited jobs.
+  bool get canApplyForWeeklyJob => true;
 
   /// Maximum combined AI Skill Assessment and Career Readiness generations allowed during trial.
   static const int maxTrialAiAttempts = 3;
@@ -285,6 +280,37 @@ class CandidateModel {
     };
   }
 
+  /// Serializes only client-writable fields permitted by Firestore `allow create`
+  /// rules on `/candidates/{candidateId}`, stripping server-only quota, trial,
+  /// billing, and tester flags.
+  Map<String, dynamic> toFirestoreCreateMap() {
+    final data = toMap();
+    data.remove('latestGeneratedCv');
+    data.remove('trialStartDate');
+    data.remove('trialExpiryDate');
+    data.remove('trialAiUsageCount');
+    data.remove('activeReservationIds');
+    data.remove('subscriptionPlanId');
+    data.remove('subscriptionExpiryDate');
+    data.remove('mockPremiumEnabled');
+    data.remove('isAuthorizedTester');
+    data.remove('weeklyApplicationsCount');
+    data.remove('weeklyApplicationsWindowStart');
+    data.remove('weeklyApplicationsResetAt');
+    data.remove('lastApplicationAt');
+    data.remove('careerGuidanceSeq');
+    data.remove('latestCommittedGuidanceSeq');
+    data.remove('lastAiUsageAt');
+    data.remove('appleSubscriptionId');
+    data.remove('razorpaySubscriptionId');
+    data.remove('razorpayPaymentId');
+    data.remove('razorpayOrderId');
+    data['isPremium'] = false;
+    data['subscriptionStatus'] = 'none';
+    data['hasUsedTrial'] = false;
+    return data;
+  }
+
   factory CandidateModel.fromMap(Map<String, dynamic> map, {String? uid}) {
     DateTime parseDate(dynamic val) {
       if (val is Timestamp) return val.toDate();
@@ -378,9 +404,9 @@ class CandidateModel {
     }
 
     return CandidateModel(
-      uid: (map['uid'] != null && map['uid'].toString().isNotEmpty)
-          ? map['uid'].toString()
-          : (uid ?? ''),
+      uid: (uid != null && uid.isNotEmpty)
+          ? uid
+          : (map['uid']?.toString() ?? ''),
       email: map['email']?.toString() ?? '',
       phoneNumber: map['phoneNumber']?.toString(),
       firstName: map['firstName']?.toString(),

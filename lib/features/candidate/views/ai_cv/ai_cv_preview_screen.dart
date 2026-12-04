@@ -159,7 +159,11 @@ class _AiCvPreviewScreenState extends ConsumerState<AiCvPreviewScreen>
 
     try {
       final updated = candidate.copyWith(aboutMe: _cv.summary);
-      await ref.read(candidateControllerProvider.notifier).updateProfile(updated);
+      await ref.read(candidateControllerProvider.notifier).updateProfileFields(
+        candidate.uid,
+        {'aboutMe': _cv.summary},
+        updatedCandidate: updated,
+      );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
