@@ -45,6 +45,7 @@ class CandidateRepository {
     'mockPremiumEnabled',
     'isAuthorizedTester',
     'latestGeneratedCv',
+    'approvedMentors',
   };
 
   CandidateRepository(this._firestore, {FirebaseAuth? auth}) : _auth = auth;

@@ -3,11 +3,41 @@ import 'tabs/home_tab.dart';
 import 'tabs/activity_tab.dart';
 import 'tabs/explore_tab.dart';
 import '../../candidate/views/profile_screen.dart';
+import '../../mentorship/views/mentorship_home_screen.dart';
 import '../../settings/views/settings_screen.dart';
 import '../../../core/widgets/ad_banner_widget.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
+
+  static const List<HomeNavItem> defaultNavItems = [
+    HomeNavItem(icon: Icons.home_outlined, activeIcon: Icons.home, label: 'Home'),
+    HomeNavItem(
+      icon: Icons.rocket_launch_outlined,
+      activeIcon: Icons.rocket_launch,
+      label: 'Activity',
+    ),
+    HomeNavItem(
+      icon: Icons.assessment_outlined,
+      activeIcon: Icons.assessment,
+      label: 'Explore',
+    ),
+    HomeNavItem(
+      icon: Icons.school_outlined,
+      activeIcon: Icons.school,
+      label: 'Mentorship',
+    ),
+    HomeNavItem(
+      icon: Icons.person_outline,
+      activeIcon: Icons.person,
+      label: 'Profile',
+    ),
+    HomeNavItem(
+      icon: Icons.settings_outlined,
+      activeIcon: Icons.settings,
+      label: 'More',
+    ),
+  ];
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -20,32 +50,9 @@ class _HomeScreenState extends State<HomeScreen> {
     const HomeTab(),
     const ActivityTab(),
     const ExploreTab(),
+    const MentorshipHomeScreen(isEmbeddedTab: true),
     const ProfileScreen(),
     const SettingsScreen(),
-  ];
-
-  final List<_NavItem> _navItems = [
-    _NavItem(icon: Icons.home_outlined, activeIcon: Icons.home, label: 'Home'),
-    _NavItem(
-      icon: Icons.rocket_launch_outlined,
-      activeIcon: Icons.rocket_launch,
-      label: 'Activity',
-    ),
-    _NavItem(
-      icon: Icons.assessment_outlined,
-      activeIcon: Icons.assessment,
-      label: 'Explore',
-    ),
-    _NavItem(
-      icon: Icons.person_outline,
-      activeIcon: Icons.person,
-      label: 'Profile',
-    ),
-    _NavItem(
-      icon: Icons.settings_outlined,
-      activeIcon: Icons.settings,
-      label: 'More',
-    ),
   ];
 
   @override
@@ -65,10 +72,6 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     debugPrint('[HOME_TRACE] HomeScreen build called (currentIndex: $_currentIndex)');
-    // Dynamic Theme
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final navBarColor = isDark ? Colors.black : Colors.white;
-    final borderColor = isDark ? Colors.grey[800]! : Colors.grey.shade300;
 
     return Scaffold(
       body: IndexedStack(index: _currentIndex, children: _tabs),
@@ -77,64 +80,86 @@ class _HomeScreenState extends State<HomeScreen> {
         mainAxisSize: MainAxisSize.min,
         children: [
           const AdBannerWidget(),
-          Container(
-            decoration: BoxDecoration(
-              color: navBarColor,
-              border: Border(top: BorderSide(color: borderColor, width: 1)),
-            ),
-            child: SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: List.generate(
-                    _navItems.length,
-                    (index) => _buildNavItem(index),
-                  ),
-                ),
-              ),
-            ),
+          HomeBottomNavBar(
+            items: HomeScreen.defaultNavItems,
+            currentIndex: _currentIndex,
+            onItemTapped: _onItemTapped,
           ),
         ],
       ),
     );
   }
+}
 
-  Widget _buildNavItem(int index) {
-    final item = _navItems[index];
-    final isSelected = _currentIndex == index;
+class HomeBottomNavBar extends StatelessWidget {
+  final List<HomeNavItem> items;
+  final int currentIndex;
+  final ValueChanged<int> onItemTapped;
+
+  const HomeBottomNavBar({
+    super.key,
+    required this.items,
+    required this.currentIndex,
+    required this.onItemTapped,
+  });
+
+  @override
+  Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-
+    final navBarColor = isDark ? Colors.black : Colors.white;
+    final borderColor = isDark ? Colors.grey[800]! : Colors.grey.shade300;
     final activeColor = isDark ? Colors.white : Colors.black;
     final inactiveColor = isDark ? Colors.grey[600] : Colors.grey.shade500;
 
-    return Expanded(
-      child: GestureDetector(
-        onTap: () => _onItemTapped(index),
-        behavior: HitTestBehavior.opaque,
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                isSelected ? item.activeIcon : item.icon,
-                color: isSelected ? activeColor : inactiveColor,
-                size: 24,
-              ),
-              const SizedBox(height: 4),
-              Text(
-                item.label.toUpperCase(),
-                style: TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.5,
-                  color: isSelected ? activeColor : inactiveColor,
+    return Container(
+      decoration: BoxDecoration(
+        color: navBarColor,
+        border: Border(top: BorderSide(color: borderColor, width: 1)),
+      ),
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            children: List.generate(items.length, (index) {
+              final item = items[index];
+              final isSelected = currentIndex == index;
+              return Expanded(
+                child: GestureDetector(
+                  onTap: () => onItemTapped(index),
+                  behavior: HitTestBehavior.opaque,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          isSelected ? item.activeIcon : item.icon,
+                          color: isSelected ? activeColor : inactiveColor,
+                          size: 22,
+                        ),
+                        const SizedBox(height: 4),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            item.label.toUpperCase(),
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight:
+                                  isSelected ? FontWeight.w800 : FontWeight.w600,
+                              letterSpacing: 0.25,
+                              color: isSelected ? activeColor : inactiveColor,
+                            ),
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
+              );
+            }),
           ),
         ),
       ),
@@ -142,10 +167,14 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-class _NavItem {
+class HomeNavItem {
   final IconData icon;
   final IconData activeIcon;
   final String label;
 
-  _NavItem({required this.icon, required this.activeIcon, required this.label});
+  const HomeNavItem({
+    required this.icon,
+    required this.activeIcon,
+    required this.label,
+  });
 }

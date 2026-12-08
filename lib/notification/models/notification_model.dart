@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../../features/mentorship/models/mentorship_models.dart';
 
 class NotificationModel {
   final String id;
@@ -10,6 +11,8 @@ class NotificationModel {
   final String actionStatus;
   final String type;
   final String chatId;
+  final String requestId;
+  final String mentorId;
   final String companyLogoUrl;
   final DateTime createdAt;
 
@@ -23,28 +26,63 @@ class NotificationModel {
     required this.actionStatus,
     this.type = 'general',
     this.chatId = '',
+    this.requestId = '',
+    this.mentorId = '',
     this.companyLogoUrl = '',
     required this.createdAt,
   });
+
+  bool get isUnread => status.trim().toLowerCase() != 'read';
+
+  Map<String, dynamic> toNavigationData() => {
+        'notificationId': id,
+        'userId': userId,
+        'title': title,
+        'type': type,
+        'chatId': chatId,
+        'requestId': requestId,
+        'jobId': jobId,
+        'mentorId': mentorId,
+      };
+
+  static String _resolveStatus(Map<String, dynamic> map) {
+    final rawStatus = map['status']?.toString().trim() ?? '';
+    if (rawStatus.isNotEmpty) {
+      if (rawStatus.toLowerCase() == 'read') return 'Read';
+      if (rawStatus.toLowerCase() == 'unread') return 'Unread';
+      return rawStatus;
+    }
+    if (map['isRead'] == true || map['read'] == true) {
+      return 'Read';
+    }
+    return 'Unread';
+  }
 
   factory NotificationModel.fromMap(
     Map<String, dynamic> map,
     String documentId,
   ) {
+    final resolvedMessage = (map['message'] ?? map['body'] ?? map['content'] ?? '')
+        .toString();
+    final resolvedRequestId = (map['requestId'] ?? map['payloadId'] ?? '')
+        .toString()
+        .trim();
+
     return NotificationModel(
       id: documentId,
-      userId: map['userId'] ?? '',
-      title: map['title'] ?? '',
-      message: map['message'] ?? '',
-      jobId: map['jobId'] ?? '',
-      status: map['status'] ?? 'Unread',
-      actionStatus: map['action_status'] ?? 'Pending',
-      type: map['type'] ?? 'general',
-      chatId: map['chatId'] ?? '',
-      companyLogoUrl: map['companyLogoUrl'] ?? '',
-      createdAt: map['createdAt'] != null
-          ? (map['createdAt'] as Timestamp).toDate()
-          : DateTime.now(),
+      userId: map['userId']?.toString() ?? '',
+      title: map['title']?.toString() ?? '',
+      message: resolvedMessage,
+      jobId: map['jobId']?.toString() ?? '',
+      status: _resolveStatus(map),
+      actionStatus: map['action_status']?.toString() ?? 'Pending',
+      type: map['type']?.toString() ?? 'general',
+      chatId: map['chatId']?.toString().trim() ?? '',
+      requestId: resolvedRequestId,
+      mentorId: map['mentorId']?.toString().trim() ?? '',
+      companyLogoUrl: map['companyLogoUrl']?.toString() ?? '',
+      createdAt: parseMentorshipDate(map['createdAt'] ?? map['timestamp']) ??
+          DateTime.now(),
     );
   }
 
@@ -55,9 +93,13 @@ class NotificationModel {
       'message': message,
       'jobId': jobId,
       'status': status,
+      'isRead': !isUnread,
+      'read': !isUnread,
       'action_status': actionStatus,
       'type': type,
       'chatId': chatId,
+      if (requestId.isNotEmpty) 'requestId': requestId,
+      if (mentorId.isNotEmpty) 'mentorId': mentorId,
       'companyLogoUrl': companyLogoUrl,
       'createdAt': Timestamp.fromDate(createdAt),
     };
@@ -73,6 +115,8 @@ class NotificationModel {
     String? actionStatus,
     String? type,
     String? chatId,
+    String? requestId,
+    String? mentorId,
     String? companyLogoUrl,
     DateTime? createdAt,
   }) {
@@ -86,6 +130,8 @@ class NotificationModel {
       actionStatus: actionStatus ?? this.actionStatus,
       type: type ?? this.type,
       chatId: chatId ?? this.chatId,
+      requestId: requestId ?? this.requestId,
+      mentorId: mentorId ?? this.mentorId,
       companyLogoUrl: companyLogoUrl ?? this.companyLogoUrl,
       createdAt: createdAt ?? this.createdAt,
     );

@@ -18,15 +18,57 @@ class ChatRepository {
     required String candidateId,
     required String recruiterId,
   }) async {
-    // Check if chat exists
-    final query = await _firestore
-        .collection('chats')
-        .where('jobId', isEqualTo: jobId)
-        .where('candidateId', isEqualTo: candidateId)
-        .get();
+    final candidatesById = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
 
-    if (query.docs.isNotEmpty) {
-      return query.docs.first.id;
+    if (recruiterId.isNotEmpty) {
+      try {
+        final pairQuery = await _firestore
+            .collection('chats')
+            .where('candidateId', isEqualTo: candidateId)
+            .where('recruiterId', isEqualTo: recruiterId)
+            .get();
+        for (final doc in pairQuery.docs) {
+          candidatesById[doc.id] = doc;
+        }
+      } catch (_) {
+        // Fallback to job-scoped query below
+      }
+    }
+
+    if (candidatesById.isEmpty && jobId.isNotEmpty) {
+      final jobQuery = await _firestore
+          .collection('chats')
+          .where('jobId', isEqualTo: jobId)
+          .where('candidateId', isEqualTo: candidateId)
+          .get();
+      for (final doc in jobQuery.docs) {
+        candidatesById[doc.id] = doc;
+      }
+    }
+
+    if (candidatesById.isNotEmpty) {
+      final sorted = candidatesById.values.toList()
+        ..sort((a, b) {
+          final aData = a.data();
+          final bData = b.data();
+          final aHasMsg = (aData['lastMessage'] ?? '').toString().trim().isNotEmpty;
+          final bHasMsg = (bData['lastMessage'] ?? '').toString().trim().isNotEmpty;
+          if (aHasMsg != bHasMsg) return aHasMsg ? -1 : 1;
+
+          final aTs = aData['lastMessageTime'] is Timestamp
+              ? (aData['lastMessageTime'] as Timestamp).millisecondsSinceEpoch
+              : 0;
+          final bTs = bData['lastMessageTime'] is Timestamp
+              ? (bData['lastMessageTime'] as Timestamp).millisecondsSinceEpoch
+              : 0;
+          if (aTs != bTs) return bTs.compareTo(aTs);
+
+          final aSameJob = (aData['jobId'] ?? '').toString() == jobId;
+          final bSameJob = (bData['jobId'] ?? '').toString() == jobId;
+          if (aSameJob != bSameJob) return aSameJob ? -1 : 1;
+          return 0;
+        });
+      return sorted.first.id;
     }
 
     // Create new chat
@@ -135,14 +177,15 @@ class ChatRepository {
         .collection('chats')
         .doc(chatId)
         .collection('messages')
-        .orderBy('timestamp', descending: true)
         .snapshots()
         .map((snapshot) {
-          return snapshot.docs.map((doc) {
+          final msgs = snapshot.docs.map((doc) {
             final data = doc.data();
             data['id'] = doc.id;
             return MessageModel.fromMap(data);
           }).toList();
+          msgs.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+          return msgs;
         });
   }
 
@@ -151,12 +194,13 @@ class ChatRepository {
     return _firestore
         .collection('chats')
         .where('participantIds', arrayContains: userId)
-        .orderBy('lastMessageTime', descending: true)
         .snapshots()
         .map((snapshot) {
-          return snapshot.docs.map((doc) {
+          final chats = snapshot.docs.map((doc) {
             return ChatModel.fromMap(doc.data(), doc.id);
           }).toList();
+          chats.sort((a, b) => b.lastMessageTime.compareTo(a.lastMessageTime));
+          return chats;
         });
   }
 

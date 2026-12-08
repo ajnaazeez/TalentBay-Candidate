@@ -85,6 +85,12 @@ class CandidateModel {
   final bool mockPremiumEnabled;
   final bool isAuthorizedTester;
 
+  // Mentorship Opt-In & Server-Verified Connections
+  final bool openToMentorship;
+  final String? mentorshipGoals;
+  final List<String> guidanceAreas;
+  final List<String> approvedMentors;
+
   /// Returns true if mock premium access is active.
   /// NOTE: Developer Mock Premium has been completely removed across the ecosystem.
   bool get isMockPremiumActive => false;
@@ -92,6 +98,9 @@ class CandidateModel {
   /// AI Skill Assessment and Career Readiness require genuine active paid Premium.
   /// Free and 7-day trial candidates do not have access.
   bool get hasAssessmentAndCareerReadinessAccess => hasActivePaidPremium;
+
+  /// Mentorship requests and discoverable opt-in require genuine active paid Premium.
+  bool get hasMentorshipAccess => hasActivePaidPremium;
 
   /// Job applications are unlimited across all candidate accounts (no weekly limit).
   static const int? maxWeeklyApplications = null;
@@ -213,6 +222,10 @@ class CandidateModel {
     this.lastApplicationAt,
     this.mockPremiumEnabled = false,
     this.isAuthorizedTester = false,
+    this.openToMentorship = false,
+    this.mentorshipGoals,
+    this.guidanceAreas = const [],
+    this.approvedMentors = const [],
   });
 
   Map<String, dynamic> toMap() {
@@ -277,6 +290,10 @@ class CandidateModel {
         'lastApplicationAt': lastApplicationAt!.toIso8601String(),
       'mockPremiumEnabled': mockPremiumEnabled,
       'isAuthorizedTester': isAuthorizedTester,
+      'openToMentorship': openToMentorship,
+      if (mentorshipGoals != null) 'mentorshipGoals': mentorshipGoals,
+      'guidanceAreas': guidanceAreas,
+      'approvedMentors': approvedMentors,
     };
   }
 
@@ -305,9 +322,11 @@ class CandidateModel {
     data.remove('razorpaySubscriptionId');
     data.remove('razorpayPaymentId');
     data.remove('razorpayOrderId');
+    data.remove('approvedMentors');
     data['isPremium'] = false;
     data['subscriptionStatus'] = 'none';
     data['hasUsedTrial'] = false;
+    data['openToMentorship'] = false;
     return data;
   }
 
@@ -468,6 +487,12 @@ class CandidateModel {
       isAuthorizedTester: map['isAuthorizedTester'] is bool
           ? map['isAuthorizedTester'] as bool
           : false,
+      openToMentorship: map['openToMentorship'] is bool
+          ? map['openToMentorship'] as bool
+          : false,
+      mentorshipGoals: map['mentorshipGoals']?.toString(),
+      guidanceAreas: parseStringList(map['guidanceAreas']),
+      approvedMentors: parseStringList(map['approvedMentors']),
     );
   }
 
@@ -522,6 +547,10 @@ class CandidateModel {
     DateTime? lastApplicationAt,
     bool? mockPremiumEnabled,
     bool? isAuthorizedTester,
+    bool? openToMentorship,
+    String? mentorshipGoals,
+    List<String>? guidanceAreas,
+    List<String>? approvedMentors,
   }) {
     return CandidateModel(
       uid: uid ?? this.uid,
@@ -579,6 +608,10 @@ class CandidateModel {
       lastApplicationAt: lastApplicationAt ?? this.lastApplicationAt,
       mockPremiumEnabled: mockPremiumEnabled ?? this.mockPremiumEnabled,
       isAuthorizedTester: isAuthorizedTester ?? this.isAuthorizedTester,
+      openToMentorship: openToMentorship ?? this.openToMentorship,
+      mentorshipGoals: mentorshipGoals ?? this.mentorshipGoals,
+      guidanceAreas: guidanceAreas ?? this.guidanceAreas,
+      approvedMentors: approvedMentors ?? this.approvedMentors,
     );
   }
 }

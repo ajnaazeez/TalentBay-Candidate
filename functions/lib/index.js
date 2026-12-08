@@ -3154,4 +3154,5 @@ exports.onJobWritten = (0, firestore_1.onDocumentWritten)({ document: "jobs/{job
 });
 __exportStar(require("./ai_cv"), exports);
 __exportStar(require("./job_applications"), exports);
+__exportStar(require("./mentorship"), exports);
 //# sourceMappingURL=index.js.map

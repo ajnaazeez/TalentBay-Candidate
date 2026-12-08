@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../notification/notification_navigation.dart';
 import '../../../notification/providers/notification_provider.dart';
 import '../../../notification/models/notification_model.dart';
 import 'package:timeago/timeago.dart' as timeago;
@@ -79,11 +80,12 @@ class _NotificationScreenState extends ConsumerState<NotificationScreen> {
             child: notificationsAsync.when(
               data: (notifications) {
                 // Filter notifications based on tab selection
-                List<NotificationModel> filteredList = notifications;
+                List<NotificationModel> filteredList =
+                    List<NotificationModel>.from(notifications);
                 if (_selectedFilter == 'Unread') {
-                  filteredList = notifications.where((n) => n.status == 'Unread').toList();
+                  filteredList = notifications.where((n) => n.isUnread).toList();
                 } else if (_selectedFilter == 'Read') {
-                  filteredList = notifications.where((n) => n.status == 'Read').toList();
+                  filteredList = notifications.where((n) => !n.isUnread).toList();
                 }
 
                 // Sort newest first
@@ -161,49 +163,55 @@ class _NotificationScreenState extends ConsumerState<NotificationScreen> {
   }
 
   Widget _buildNotificationTile(NotificationModel notification, bool isDark) {
-    final bool isUnread = notification.status == 'Unread';
-    
+    final bool isUnread = notification.isUnread;
+    final target = resolveNotificationTarget(
+      data: notification.toNavigationData(),
+      currentUserId: notification.userId,
+    );
+    final IconData fallbackIcon;
+    if (notification.type == 'chat_message' ||
+        target.kind == NotificationRouteKind.mentorChat) {
+      fallbackIcon = Icons.forum_outlined;
+    } else if (target.kind == NotificationRouteKind.mentorshipRequests) {
+      fallbackIcon = Icons.school_outlined;
+    } else if (notification.title.contains('Invitation')) {
+      fallbackIcon = Icons.mail_outline;
+    } else {
+      fallbackIcon = Icons.work_outline;
+    }
+
     return InkWell(
       onTap: () async {
         // Mark as read in Firestore
         if (isUnread) {
           ref.read(notificationNotifierProvider.notifier).markAsRead(notification.id);
         }
-        
-        if (notification.type == 'chat_message' && notification.chatId.isNotEmpty) {
-           final jobRepo = ref.read(jobRepositoryProvider);
-           final job = await jobRepo.getJob(notification.jobId);
-           
-           if (job != null && context.mounted) {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => ChatScreen(
-                    chatId: notification.chatId,
-                    jobTitle: job.title,
-                    companyName: job.companyName ?? 'Company',
-                    companyLogoUrl: job.companyLogoUrl,
-                    recipientName: job.companyName ?? 'Recruiter',
-                  ),
+
+        if (target.kind == NotificationRouteKind.recruiterChat &&
+            target.chatId.isNotEmpty) {
+          final jobRepo = ref.read(jobRepositoryProvider);
+          final job = await jobRepo.getJob(notification.jobId);
+
+          if (job != null && mounted) {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => ChatScreen(
+                  chatId: target.chatId,
+                  jobTitle: job.title,
+                  companyName: job.companyName ?? 'Company',
+                  companyLogoUrl: job.companyLogoUrl,
+                  recipientName: job.companyName ?? 'Recruiter',
                 ),
-              );
-           }
-           return;
-        }
-
-        if (notification.type == 'job_invitation') {
-          context.push('/invitations');
+              ),
+            );
+          }
           return;
         }
 
-        if (notification.type == 'job_match' && notification.jobId.isNotEmpty) {
-          context.push('/job/${notification.jobId}');
-          return;
-        }
-
-        // Default actionable navigation if jobId is present
-        if (notification.jobId.isNotEmpty) {
-          context.push('/job/${notification.jobId}');
+        final routePath = target.routePath;
+        if (routePath != null && routePath.isNotEmpty && mounted) {
+          context.push(routePath);
         }
       },
       child: Padding(
@@ -230,18 +238,14 @@ class _NotificationScreenState extends ConsumerState<NotificationScreen> {
                     ? Image.network(
                         notification.companyLogoUrl,
                         fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => Icon(
+                        errorBuilder: (_, _, _) => Icon(
                           Icons.business,
                           color: isDark ? Colors.white : Colors.black,
                           size: 20,
                         ),
                       )
                     : Icon(
-                        notification.type == 'chat_message' 
-                            ? Icons.chat_bubble_outline
-                            : notification.title.contains('Invitation') 
-                                ? Icons.mail_outline 
-                                : Icons.work_outline,
+                        fallbackIcon,
                         color: isDark ? Colors.white : Colors.black,
                         size: 20,
                       ),

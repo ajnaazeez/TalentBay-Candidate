@@ -45,6 +45,14 @@ class HomeDrawer extends ConsumerWidget {
             },
           ),
           ListTile(
+            leading: const Icon(Icons.school_outlined),
+            title: const Text('Mentorship'),
+            onTap: () {
+              context.pop();
+              context.push('/mentorship');
+            },
+          ),
+          ListTile(
             leading: const Icon(Icons.settings),
             title: const Text('Settings'),
             onTap: () {

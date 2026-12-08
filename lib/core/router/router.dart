@@ -16,6 +16,14 @@ import '../../features/home/views/invitations_screen.dart';
 import '../../features/notifications/views/notification_screen.dart';
 import '../../features/assessment/views/career_readiness_screen.dart';
 import '../../features/candidate/views/ai_cv/ai_cv_input_screen.dart';
+import '../../features/mentorship/models/mentorship_models.dart';
+import '../../features/mentorship/views/mentorship_home_screen.dart';
+import '../../features/mentorship/views/find_mentors_screen.dart';
+import '../../features/mentorship/views/mentor_details_screen.dart';
+import '../../features/mentorship/views/candidate_mentorship_profile_screen.dart';
+import '../../features/mentorship/views/mentorship_requests_screen.dart';
+import '../../features/mentorship/views/mentorship_chat_list_screen.dart';
+import '../../features/mentorship/views/mentorship_chat_screen.dart';
 
 class _RouterRefresh extends ChangeNotifier {
   _RouterRefresh(Ref ref) {
@@ -159,9 +167,58 @@ final routerProvider = Provider<GoRouter>((ref) {
           return CareerReadinessScreen(jobId: jobId);
         },
       ),
+      GoRoute(
+        path: '/mentorship',
+        builder: (context, state) => const MentorshipHomeScreen(),
+        routes: [
+          GoRoute(
+            path: 'discover',
+            builder: (context, state) => const FindMentorsScreen(),
+          ),
+          GoRoute(
+            path: 'mentor/:mentorId',
+            builder: (context, state) {
+              final mentorId = state.pathParameters['mentorId'] ?? '';
+              final extra = state.extra is MentorPublicProfile
+                  ? state.extra as MentorPublicProfile
+                  : null;
+              return MentorDetailsScreen(
+                mentorId: mentorId,
+                initialMentor: extra,
+              );
+            },
+          ),
+          GoRoute(
+            path: 'profile',
+            builder: (context, state) => const CandidateMentorshipProfileScreen(),
+          ),
+          GoRoute(
+            path: 'requests',
+            builder: (context, state) => MentorshipRequestsScreen(
+              initialRequestId: state.uri.queryParameters['requestId'],
+            ),
+          ),
+          GoRoute(
+            path: 'chats',
+            builder: (context, state) => const MentorshipChatListScreen(),
+          ),
+          GoRoute(
+            path: 'chat/:chatId',
+            builder: (context, state) {
+              final chatId = state.pathParameters['chatId'] ?? '';
+              final extra = state.extra is MentorChatThreadModel
+                  ? state.extra as MentorChatThreadModel
+                  : null;
+              return MentorshipChatScreen(
+                chatId: chatId,
+                initialThread: extra,
+              );
+            },
+          ),
+        ],
+      ),
     ],
   );
   ref.onDispose(router.dispose);
   return router;
 });
-

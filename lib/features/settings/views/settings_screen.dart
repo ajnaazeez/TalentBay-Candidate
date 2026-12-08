@@ -191,6 +191,40 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   const SizedBox(height: 16),
                 ],
 
+                // Mentorship Section
+                if (candidate != null) ...[
+                  _buildSectionCard(
+                    context,
+                    isDark,
+                    title: 'Career Mentorship',
+                    icon: Icons.school_outlined,
+                    iconColor: AppColors.primaryBrand,
+                    children: [
+                      _buildActionTile(
+                        context,
+                        isDark,
+                        title: 'Mentorship Hub',
+                        subtitle: 'Discover mentors, requests & conversations',
+                        icon: Icons.people_outline,
+                        iconColor: AppColors.primaryBrand,
+                        onTap: () => context.push('/mentorship'),
+                      ),
+                      _buildActionTile(
+                        context,
+                        isDark,
+                        title: 'Mentorship Preferences',
+                        subtitle: candidate.openToMentorship
+                            ? 'Open to mentor outreach'
+                            : 'Manage mentorship opt-in and goals',
+                        icon: Icons.tune_outlined,
+                        iconColor: AppColors.primaryBrand,
+                        onTap: () => context.push('/mentorship/profile'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                ],
+
                 // Theme Section
                 _buildSectionCard(
                   context,

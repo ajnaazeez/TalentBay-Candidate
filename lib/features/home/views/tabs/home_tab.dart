@@ -26,7 +26,9 @@ import '../widgets/premium_video_banner.dart';
 import '../widgets/premium_video_player_dialog.dart';
 
 class HomeTab extends ConsumerStatefulWidget {
-  const HomeTab({super.key});
+  final FirebaseAuth? auth;
+
+  const HomeTab({super.key, this.auth});
 
   @override
   ConsumerState<HomeTab> createState() => _HomeTabState();
@@ -97,7 +99,7 @@ class _HomeTabState extends ConsumerState<HomeTab>
     final candidate = candidateState.value;
     final uid = candidate?.uid;
     
-    final authUser = FirebaseAuth.instance.currentUser;
+    final authUser = (widget.auth ?? FirebaseAuth.instance).currentUser;
     final fName = (candidate?.firstName?.trim().isNotEmpty == true)
         ? candidate!.firstName!.trim()
         : (authUser?.displayName?.split(' ').first.trim().isNotEmpty == true)
@@ -333,20 +335,19 @@ class _HomeTabState extends ConsumerState<HomeTab>
               ),
             ),
 
-          // TalentBay Premium Promotional Banner (Shown ONLY to free / non-paid users)
-          if (candidate == null || !candidate.hasActivePaidPremium)
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.only(
-                  left: 24,
-                  right: 24,
-                  bottom: 24,
-                ),
-                child: PremiumVideoBanner(
-                  onWatchVideo: () => PremiumVideoPlayerDialog.show(context),
-                ),
+          // TalentBay Premium Demo Video Panel (Always visible to all candidates)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.only(
+                left: 24,
+                right: 24,
+                bottom: 24,
+              ),
+              child: PremiumVideoBanner(
+                onWatchVideo: () => PremiumVideoPlayerDialog.show(context),
               ),
             ),
+          ),
 
           // Category Chips
           SliverToBoxAdapter(
