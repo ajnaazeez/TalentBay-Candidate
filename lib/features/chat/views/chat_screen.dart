@@ -1,3 +1,5 @@
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -34,13 +36,37 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   final ScrollController _scrollController = ScrollController();
   final FocusNode _focusNode = FocusNode();
   bool _isSending = false;
-  bool _showScrollToBottom = false;
+  final ValueNotifier<bool> _showScrollToBottom = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _hasNewMessageWhileScrolledUp =
+      ValueNotifier<bool>(false);
+  late Stream<List<MessageModel>> _messagesStream;
+  late Stream<ChatModel?> _chatStream;
+  bool _hasMarkedInitialRead = false;
+  int _knownMessageCount = 0;
 
   @override
   void initState() {
     super.initState();
+    final repo = ref.read(chatRepositoryProvider);
+    _messagesStream = repo.getMessages(widget.chatId);
+    _chatStream = repo.watchChat(widget.chatId);
     _scrollController.addListener(_scrollListener);
     _markMessagesAsRead();
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.chatId != widget.chatId) {
+      final repo = ref.read(chatRepositoryProvider);
+      _messagesStream = repo.getMessages(widget.chatId);
+      _chatStream = repo.watchChat(widget.chatId);
+      _hasMarkedInitialRead = false;
+      _knownMessageCount = 0;
+      _showScrollToBottom.value = false;
+      _hasNewMessageWhileScrolledUp.value = false;
+      _markMessagesAsRead();
+    }
   }
 
   Future<void> _markMessagesAsRead() async {
@@ -57,10 +83,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   void _scrollListener() {
     if (_scrollController.hasClients) {
-      // Show scroll to bottom button when scrolled up
+      // Show scroll to bottom button when scrolled up without rebuilding the whole screen
       final showButton = _scrollController.offset > 100;
-      if (showButton != _showScrollToBottom) {
-        setState(() => _showScrollToBottom = showButton);
+      if (showButton != _showScrollToBottom.value) {
+        _showScrollToBottom.value = showButton;
+      }
+      if (!showButton && _hasNewMessageWhileScrolledUp.value) {
+        _hasNewMessageWhileScrolledUp.value = false;
       }
     }
   }
@@ -68,12 +97,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   @override
   void dispose() {
     _messageController.dispose();
+    _scrollController.removeListener(_scrollListener);
     _scrollController.dispose();
+    _showScrollToBottom.dispose();
+    _hasNewMessageWhileScrolledUp.dispose();
     _focusNode.dispose();
     super.dispose();
   }
 
   void _scrollToBottom() {
+    _hasNewMessageWhileScrolledUp.value = false;
     if (_scrollController.hasClients) {
       _scrollController.animateTo(
         0,
@@ -85,12 +118,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   Future<void> _sendMessage() async {
     final text = _messageController.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty || _isSending) return;
 
     final candidateState = ref.read(candidateControllerProvider);
-    if (candidateState.value == null) return;
-
-    final senderId = candidateState.value!.uid;
+    final senderId =
+        candidateState.value?.uid ?? FirebaseAuth.instance.currentUser?.uid;
+    if (senderId == null || senderId.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Unable to send message: user session not ready.'),
+          ),
+        );
+      }
+      return;
+    }
 
     setState(() => _isSending = true);
     _messageController.clear();
@@ -106,6 +148,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _scrollToBottom();
     } catch (e) {
       if (mounted) {
+        if (_messageController.text.isEmpty) {
+          _messageController.text = text;
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -149,8 +194,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 },
               ),
               ListTile(
-                leading: const Icon(Icons.delete, color: Colors.red),
-                title: const Text('Delete Message'),
+                leading: const Icon(Icons.delete_outline, color: Colors.red),
+                title: const Text('Delete for Everyone'),
                 onTap: () {
                   Navigator.pop(context);
                   _confirmDelete(context, message);
@@ -165,62 +210,32 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   void _showEditDialog(BuildContext context, MessageModel message) {
-    final editController = TextEditingController(
-      text: message.decryptedContent,
-    );
     showDialog(
       context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: const Text('Edit Message'),
-          content: TextField(
-            controller: editController,
-            decoration: const InputDecoration(
-              hintText: 'Enter new message',
-              border: OutlineInputBorder(),
-            ),
-            maxLines: 3,
-            minLines: 1,
-            textCapitalization: TextCapitalization.sentences,
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
-            ),
-            TextButton(
-              onPressed: () async {
-                final newText = editController.text.trim();
-                if (newText.isNotEmpty && newText != message.decryptedContent) {
-                  Navigator.pop(context);
-                  try {
-                    await ref
-                        .read(chatRepositoryProvider)
-                        .editMessage(
-                          chatId: widget.chatId,
-                          messageId: message.id,
-                          newContent: newText,
-                        );
-                  } catch (e) {
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            'Error editing message: ${FirebaseErrorHandler.getMessage(e)}',
-                          ),
-                        ),
-                      );
-                    }
-                  }
-                } else {
-                  Navigator.pop(context);
-                }
-              },
-              child: const Text('Save', style: TextStyle(color: Colors.blue)),
-            ),
-          ],
-        );
-      },
+      builder: (dialogCtx) => _EditChatMessageDialog(
+        initialText: message.decryptedContent,
+        onSave: (newText) async {
+          final messenger = ScaffoldMessenger.of(this.context);
+          if (newText.isEmpty || newText == message.decryptedContent) return;
+          try {
+            await ref.read(chatRepositoryProvider).editMessage(
+                  chatId: widget.chatId,
+                  messageId: message.id,
+                  newContent: newText,
+                );
+          } catch (e) {
+            if (mounted) {
+              messenger.showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Error editing message: ${FirebaseErrorHandler.getMessage(e)}',
+                  ),
+                ),
+              );
+            }
+          }
+        },
+      ),
     );
   }
 
@@ -229,8 +244,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: const Text('Delete Message'),
-          content: const Text('Are you sure you want to delete this message?'),
+          title: const Text('Delete message?'),
+          content: const Text(
+            'This message will be deleted for everyone in this chat.',
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context),
@@ -238,17 +255,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             ),
             TextButton(
               onPressed: () async {
+                final messenger = ScaffoldMessenger.of(this.context);
                 Navigator.pop(context);
                 try {
+                  final deletedBy =
+                      ref.read(candidateControllerProvider).value?.uid;
                   await ref
                       .read(chatRepositoryProvider)
                       .deleteMessage(
                         chatId: widget.chatId,
                         messageId: message.id,
+                        deletedBy: deletedBy,
                       );
                 } catch (e) {
                   if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
+                    messenger.showSnackBar(
                       SnackBar(
                         content: Text(
                           'Error deleting message: ${FirebaseErrorHandler.getMessage(e)}',
@@ -258,7 +279,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   }
                 }
               },
-              child: const Text('Delete', style: TextStyle(color: Colors.red)),
+              child: const Text(
+                'Delete for Everyone',
+                style: TextStyle(color: Colors.red),
+              ),
             ),
           ],
         );
@@ -266,57 +290,239 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     );
   }
 
+  Future<void> _confirmBlockToggle({
+    required bool currentlyBlockedByMe,
+    required String userId,
+  }) async {
+    if (userId.trim().isEmpty) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: Text(currentlyBlockedByMe ? 'Unblock user?' : 'Block user?'),
+        content: Text(
+          currentlyBlockedByMe
+              ? 'You will be able to send and receive messages in this conversation again.'
+              : 'Blocked users cannot send you messages, and you cannot send messages until you unblock them.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: Text(
+              currentlyBlockedByMe ? 'Unblock' : 'Block',
+              style: TextStyle(
+                color: currentlyBlockedByMe ? AppColors.primaryBrand : Colors.red,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final repo = ref.read(chatRepositoryProvider);
+      if (currentlyBlockedByMe) {
+        await repo.unblockUser(chatId: widget.chatId, userId: userId);
+        messenger.showSnackBar(
+          const SnackBar(content: Text('User unblocked.')),
+        );
+      } else {
+        await repo.blockUser(chatId: widget.chatId, userId: userId);
+        messenger.showSnackBar(
+          const SnackBar(content: Text('User blocked.')),
+        );
+      }
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Action failed: ${FirebaseErrorHandler.getMessage(e)}'),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final candidateState = ref.watch(candidateControllerProvider);
-    final currentUserId = candidateState.value?.uid ?? '';
-    final chatRepo = ref.watch(chatRepositoryProvider);
+    final candidateUid = candidateState.value?.uid.trim() ?? '';
+    final firebaseUid = Firebase.apps.isNotEmpty
+        ? (FirebaseAuth.instance.currentUser?.uid.trim() ?? '')
+        : '';
+    final currentUserId = candidateUid.isNotEmpty ? candidateUid : firebaseUid;
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return Scaffold(
-      backgroundColor: isDark ? Colors.black : Colors.white,
-      appBar: _buildAppBar(context),
-      body: SafeArea(
-        child: Stack(
-          children: [
-            Column(
+    return StreamBuilder<ChatModel?>(
+      stream: _chatStream,
+      builder: (context, chatSnapshot) {
+        final chat = chatSnapshot.data;
+        final hasAnyBlock = chat?.hasAnyBlock ?? false;
+        final isBlockedByMe =
+            currentUserId.isNotEmpty && (chat?.isBlockedBy(currentUserId) ?? false);
+
+        return Scaffold(
+          backgroundColor: isDark ? Colors.black : Colors.white,
+          appBar: _buildAppBar(
+            context,
+            currentUserId: currentUserId,
+            isBlockedByMe: isBlockedByMe,
+          ),
+          body: SafeArea(
+            child: Stack(
               children: [
-                Expanded(
-                  child: StreamBuilder<List<MessageModel>>(
-                    stream: chatRepo.getMessages(widget.chatId),
-                    builder: (context, snapshot) {
-                      if (snapshot.connectionState == ConnectionState.waiting) {
-                        return _buildLoadingState();
-                      }
+                Column(
+                  children: [
+                    Expanded(
+                      child: StreamBuilder<List<MessageModel>>(
+                        stream: _messagesStream,
+                        builder: (context, snapshot) {
+                          if (snapshot.connectionState == ConnectionState.waiting &&
+                              !snapshot.hasData) {
+                            return _buildLoadingState();
+                          }
 
-                      final messages = snapshot.data ?? [];
+                          if (snapshot.hasError && !snapshot.hasData) {
+                            return Center(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Text('Unable to load messages.'),
+                                  const SizedBox(height: 12),
+                                  ElevatedButton(
+                                    onPressed: () => setState(() {
+                                      _messagesStream = ref
+                                          .read(chatRepositoryProvider)
+                                          .getMessages(widget.chatId);
+                                    }),
+                                    child: const Text('RETRY'),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }
 
-                      if (messages.isNotEmpty) {
-                        // Mark as read when new messages arrive
-                        WidgetsBinding.instance.addPostFrameCallback((_) {
-                          if (mounted) _markMessagesAsRead();
-                        });
-                      }
+                          final messages = snapshot.data ?? [];
 
-                      if (messages.isEmpty) {
-                        return _buildEmptyState();
-                      }
+                          if (messages.isNotEmpty) {
+                            if (!_hasMarkedInitialRead) {
+                              _hasMarkedInitialRead = true;
+                              WidgetsBinding.instance.addPostFrameCallback((_) {
+                                if (mounted) _markMessagesAsRead();
+                              });
+                            } else if (messages.length > _knownMessageCount) {
+                              final latest = messages.first;
+                              final isScrolledUp = _scrollController.hasClients &&
+                                  _scrollController.offset > 100;
+                              if (latest.senderId != currentUserId && isScrolledUp) {
+                                WidgetsBinding.instance.addPostFrameCallback((_) {
+                                  if (mounted &&
+                                      !_hasNewMessageWhileScrolledUp.value) {
+                                    _hasNewMessageWhileScrolledUp.value = true;
+                                  }
+                                });
+                              } else if (latest.senderId != currentUserId &&
+                                  !isScrolledUp) {
+                                WidgetsBinding.instance.addPostFrameCallback((_) {
+                                  if (mounted) _markMessagesAsRead();
+                                });
+                              }
+                            }
+                          }
+                          _knownMessageCount = messages.length;
 
-                      return _buildMessageList(messages, currentUserId);
-                    },
-                  ),
+                          if (messages.isEmpty) {
+                            return _buildEmptyState();
+                          }
+
+                          return _buildMessageList(messages, currentUserId);
+                        },
+                      ),
+                    ),
+                    if (hasAnyBlock)
+                      _buildBlockedBanner(
+                        context,
+                        isDark: isDark,
+                        isBlockedByMe: isBlockedByMe,
+                        currentUserId: currentUserId,
+                      )
+                    else
+                      _buildInputArea(),
+                  ],
                 ),
-                _buildInputArea(),
+                ValueListenableBuilder<bool>(
+                  valueListenable: _showScrollToBottom,
+                  builder: (context, show, _) {
+                    return show ? _buildScrollToBottomButton() : const SizedBox.shrink();
+                  },
+                ),
               ],
             ),
-            if (_showScrollToBottom) _buildScrollToBottomButton(),
-          ],
-        ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildBlockedBanner(
+    BuildContext context, {
+    required bool isDark,
+    required bool isBlockedByMe,
+    required String currentUserId,
+  }) {
+    final bg = isDark ? Colors.grey[900] : Colors.grey[100];
+    final borderColor = isDark ? Colors.grey[800]! : Colors.grey[300]!;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      decoration: BoxDecoration(
+        color: bg,
+        border: Border(top: BorderSide(color: borderColor)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.block, color: Colors.red, size: 18),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              isBlockedByMe
+                  ? 'You blocked this user. Unblock to send messages.'
+                  : 'You have been blocked. Messaging is disabled.',
+              style: TextStyle(
+                fontSize: 13,
+                color: isDark ? Colors.grey[300] : Colors.grey[800],
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          if (isBlockedByMe)
+            TextButton(
+              onPressed: () => _confirmBlockToggle(
+                currentlyBlockedByMe: true,
+                userId: currentUserId,
+              ),
+              child: const Text(
+                'UNBLOCK',
+                style: TextStyle(
+                  color: AppColors.primaryBrand,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
 
-  PreferredSizeWidget _buildAppBar(BuildContext context) {
+  PreferredSizeWidget _buildAppBar(
+    BuildContext context, {
+    required String currentUserId,
+    required bool isBlockedByMe,
+  }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final backgroundColor = isDark ? Colors.black : Colors.white;
     final textColor = isDark ? Colors.white : Colors.black;
@@ -385,6 +591,36 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           ),
         ],
       ),
+      actions: [
+        if (currentUserId.isNotEmpty)
+          PopupMenuButton<String>(
+            icon: Icon(Icons.more_vert, color: textColor),
+            onSelected: (value) {
+              if (value == 'block_toggle') {
+                _confirmBlockToggle(
+                  currentlyBlockedByMe: isBlockedByMe,
+                  userId: currentUserId,
+                );
+              }
+            },
+            itemBuilder: (context) => [
+              PopupMenuItem<String>(
+                value: 'block_toggle',
+                child: Row(
+                  children: [
+                    Icon(
+                      isBlockedByMe ? Icons.check_circle_outline : Icons.block,
+                      color: isBlockedByMe ? AppColors.primaryBrand : Colors.red,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 10),
+                    Text(isBlockedByMe ? 'Unblock User' : 'Block User'),
+                  ],
+                ),
+              ),
+            ],
+          ),
+      ],
 
       bottom: PreferredSize(
         preferredSize: const Size.fromHeight(1),
@@ -441,17 +677,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Widget _buildMessageList(List<MessageModel> messages, String currentUserId) {
+    final indexById = <String, int>{
+      for (var i = 0; i < messages.length; i++) messages[i].id: i,
+    };
+
     return ListView.builder(
+      key: PageStorageKey('chat_messages_${widget.chatId}'),
       controller: _scrollController,
       reverse: true,
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
       itemCount: messages.length,
+      findChildIndexCallback: (Key key) {
+        if (key is ValueKey<String>) {
+          return indexById[key.value];
+        }
+        return null;
+      },
       itemBuilder: (context, index) {
         final message = messages[index];
-        final isMe = message.senderId == currentUserId;
+        final isMe = currentUserId.isNotEmpty &&
+            message.senderId.trim() == currentUserId;
         final showDateSeparator = _shouldShowDateSeparator(messages, index);
 
         return Column(
+          key: ValueKey(message.id),
           children: [
             if (showDateSeparator) _buildDateSeparator(message.timestamp),
             _MessageBubble(
@@ -459,7 +709,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               isMe: isMe,
               showAvatar: !isMe,
               companyLogoUrl: widget.companyLogoUrl,
-              onLongPress: isMe
+              onLongPress: (isMe && !message.isDeleted)
                   ? () => _showMessageOptions(context, message)
                   : null,
             ),
@@ -706,16 +956,45 @@ class _MessageBubble extends StatelessWidget {
                             : const Radius.circular(12),
                       ),
                     ),
-                    child: Text(
-                      message.decryptedContent,
-                      style: TextStyle(
-                        color: isMe
-                            ? Colors.white
-                            : (isDark ? Colors.white : Colors.black),
-                        fontSize: 14,
-                        height: 1.4,
-                      ),
-                    ),
+                    child: message.isDeleted
+                        ? Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.block,
+                                size: 14,
+                                color: isMe
+                                    ? Colors.white.withValues(alpha: 0.8)
+                                    : Colors.grey,
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  message.displayContentFor(isMe: isMe),
+                                  style: TextStyle(
+                                    color: isMe
+                                        ? Colors.white.withValues(alpha: 0.85)
+                                        : (isDark
+                                              ? Colors.grey[400]
+                                              : Colors.grey[700]),
+                                    fontSize: 13.5,
+                                    fontStyle: FontStyle.italic,
+                                    height: 1.4,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          )
+                        : Text(
+                            message.decryptedContent,
+                            style: TextStyle(
+                              color: isMe
+                                  ? Colors.white
+                                  : (isDark ? Colors.white : Colors.black),
+                              fontSize: 14,
+                              height: 1.4,
+                            ),
+                          ),
                   ),
                 ),
                 const SizedBox(height: 4),
@@ -791,5 +1070,65 @@ class _MessageBubble extends StatelessWidget {
     } else {
       return DateFormat('MMM dd, h:mm a').format(time);
     }
+  }
+}
+
+class _EditChatMessageDialog extends StatefulWidget {
+  final String initialText;
+  final Future<void> Function(String newText) onSave;
+
+  const _EditChatMessageDialog({
+    required this.initialText,
+    required this.onSave,
+  });
+
+  @override
+  State<_EditChatMessageDialog> createState() => _EditChatMessageDialogState();
+}
+
+class _EditChatMessageDialogState extends State<_EditChatMessageDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialText);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Edit Message'),
+      content: TextField(
+        controller: _controller,
+        decoration: const InputDecoration(
+          hintText: 'Enter new message',
+          border: OutlineInputBorder(),
+        ),
+        maxLines: 3,
+        minLines: 1,
+        textCapitalization: TextCapitalization.sentences,
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+        ),
+        TextButton(
+          onPressed: () {
+            final newText = _controller.text.trim();
+            Navigator.of(context).pop();
+            widget.onSave(newText);
+          },
+          child: const Text('Save', style: TextStyle(color: Colors.blue)),
+        ),
+      ],
+    );
   }
 }

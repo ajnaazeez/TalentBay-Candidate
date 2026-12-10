@@ -124,6 +124,8 @@ class _MentorDetailsScreenState extends ConsumerState<MentorDetailsScreen> {
     final mentorsAsync = ref.watch(availableMentorsProvider);
     final requests =
         ref.watch(candidateMentorshipRequestsProvider).value ?? const <MentorshipRequestModel>[];
+    final chats =
+        ref.watch(candidateMentorChatsProvider).value ?? const <MentorChatThreadModel>[];
 
     MentorPublicProfile? liveMentor;
     final list = mentorsAsync.value ?? const [];
@@ -139,6 +141,14 @@ class _MentorDetailsScreenState extends ConsumerState<MentorDetailsScreen> {
     for (final r in requests) {
       if (r.mentorId == widget.mentorId) {
         existingRequest = r;
+        break;
+      }
+    }
+
+    MentorChatThreadModel? blockedThread;
+    for (final c in chats) {
+      if (c.mentorId == widget.mentorId && c.hasAnyBlock) {
+        blockedThread = c;
         break;
       }
     }
@@ -347,7 +357,12 @@ class _MentorDetailsScreenState extends ConsumerState<MentorDetailsScreen> {
                   color: bgColor,
                   border: Border(top: BorderSide(color: borderColor)),
                 ),
-                child: _buildActionButtons(mentor, existingRequest, candidate.uid),
+                child: _buildActionButtons(
+                  mentor,
+                  existingRequest,
+                  candidate.uid,
+                  blockedThread: blockedThread,
+                ),
               ),
             ),
     );
@@ -356,8 +371,53 @@ class _MentorDetailsScreenState extends ConsumerState<MentorDetailsScreen> {
   Widget _buildActionButtons(
     MentorPublicProfile mentor,
     MentorshipRequestModel? existingRequest,
-    String candidateId,
-  ) {
+    String candidateId, {
+    MentorChatThreadModel? blockedThread,
+  }) {
+    if (blockedThread != null && blockedThread.hasAnyBlock) {
+      final blockedByMe = blockedThread.isBlockedBy(candidateId);
+      return Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        alignment: WrapAlignment.spaceBetween,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.block, color: Colors.red, size: 18),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  blockedByMe
+                      ? 'You blocked this mentor. Unblock to send requests.'
+                      : 'Mentorship requests unavailable (conversation blocked).',
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+          if (blockedByMe)
+            OutlinedButton(
+              onPressed: _submitting
+                  ? null
+                  : () async {
+                      setState(() => _submitting = true);
+                      try {
+                        await ref.read(mentorshipRepositoryProvider).unblockUser(
+                              chatId: blockedThread.chatId,
+                              userId: candidateId,
+                            );
+                      } finally {
+                        if (mounted) setState(() => _submitting = false);
+                      }
+                    },
+              child: const Text('UNBLOCK MENTOR'),
+            ),
+        ],
+      );
+    }
+
     if (existingRequest != null && existingRequest.isAccepted) {
       return ElevatedButton.icon(
         onPressed: () => context.push('/mentorship/chat/${existingRequest.chatId}'),
@@ -388,7 +448,7 @@ class _MentorDetailsScreenState extends ConsumerState<MentorDetailsScreen> {
                   side: const BorderSide(color: AppColors.error),
                   padding: const EdgeInsets.symmetric(vertical: 14),
                 ),
-                child: const Text('DECLINE'),
+                child: const Text('REJECT'),
               ),
             ),
             const SizedBox(width: 12),

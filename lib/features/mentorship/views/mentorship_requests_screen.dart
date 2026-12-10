@@ -326,7 +326,7 @@ class _MentorshipRequestsScreenState
                                           foregroundColor: AppColors.error,
                                           side: const BorderSide(color: AppColors.error),
                                         ),
-                                        child: const Text('DECLINE'),
+                                        child: const Text('REJECT'),
                                       ),
                                     ],
                                     if (req.isAccepted)

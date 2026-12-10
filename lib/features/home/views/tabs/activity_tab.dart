@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/theme/app_colors.dart';
@@ -11,7 +10,18 @@ import '../../../chat/views/chat_list_screen.dart';
 import '../../../jobs/repositories/job_repository.dart';
 import '../../../jobs/models/job_application_model.dart';
 import '../../../jobs/models/job_model.dart';
+import '../../../jobs/views/job_details_screen.dart';
 import '../../views/widgets/job_card.dart'; // Reuse job card or create specific
+
+void _openJobDetails(BuildContext context, JobModel job) {
+  if (job.jobId.trim().isEmpty) return;
+  Navigator.push(
+    context,
+    MaterialPageRoute(
+      builder: (_) => JobDetailsScreen(jobId: job.jobId, job: job),
+    ),
+  );
+}
 
 class ActivityTab extends ConsumerStatefulWidget {
   const ActivityTab({super.key});
@@ -95,7 +105,11 @@ class _ActivityTabState extends ConsumerState<ActivityTab>
         final candidateId = (candidate?.uid.isNotEmpty == true)
             ? candidate!.uid
             : (FirebaseAuth.instance.currentUser?.uid ?? '');
-        final savedJobIds = candidate?.savedJobIds ?? <String>[];
+        final savedOverrides = ref.watch(optimisticSavedJobsProvider);
+        final savedJobIds = resolveEffectiveSavedJobIds(
+          candidate?.savedJobIds ?? <String>[],
+          savedOverrides,
+        );
 
         return Scaffold(
           backgroundColor: backgroundColor,
@@ -463,9 +477,13 @@ class _AppliedJobsViewState extends ConsumerState<_AppliedJobsView>
                       color: isDark ? Colors.grey[800]! : Colors.black,
                     ),
                   ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      onTap: () => _openJobDetails(context, job),
+                      child: Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
@@ -640,6 +658,8 @@ class _AppliedJobsViewState extends ConsumerState<_AppliedJobsView>
                           ],
                         ),
                       ],
+                    ),
+                  ),
                     ),
                   ),
                 );
@@ -876,9 +896,13 @@ class _AcceptedJobsViewState extends ConsumerState<_AcceptedJobsView>
                       color: Colors.green,
                     ), // Green border for accepted
                   ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      onTap: () => _openJobDetails(context, job),
+                      child: Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
@@ -986,6 +1010,8 @@ class _AcceptedJobsViewState extends ConsumerState<_AcceptedJobsView>
                       ],
                     ),
                   ),
+                    ),
+                  ),
                 );
               },
             );
@@ -1009,6 +1035,7 @@ class _SavedJobsViewState extends ConsumerState<_SavedJobsView>
   late Stream<List<JobModel>> _stream;
   Timer? _timeoutTimer;
   bool _isSlowConnection = false;
+  List<JobModel> _cachedJobs = const [];
 
   @override
   bool get wantKeepAlive => true;
@@ -1045,7 +1072,20 @@ class _SavedJobsViewState extends ConsumerState<_SavedJobsView>
   @override
   void didUpdateWidget(covariant _SavedJobsView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!listEquals(oldWidget.savedJobIds, widget.savedJobIds)) {
+    final oldSet = oldWidget.savedJobIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final newSet = widget.savedJobIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final cachedIds = _cachedJobs.map((j) => j.jobId).toSet();
+    final hasUncachedAdditions = newSet.difference(oldSet).any(
+          (id) => !cachedIds.contains(id),
+        );
+    // Only re-open the Firestore stream when new uncached job IDs are added.
+    if (hasUncachedAdditions || (oldSet.isEmpty && newSet.isNotEmpty)) {
       setState(() {
         _initStream();
       });
@@ -1101,12 +1141,13 @@ class _SavedJobsViewState extends ConsumerState<_SavedJobsView>
     final textColor = isDark ? Colors.white : Colors.black;
     final subTextColor = isDark ? Colors.grey[400] : Colors.grey[600];
 
-    // Watch candidate state for live saved-job updates
+    // Watch candidate state + optimistic overrides for live saved-job updates
     final candidateState = ref.watch(candidateControllerProvider);
-    final activeSavedIds = (candidateState.value?.savedJobIds ?? widget.savedJobIds)
-        .map((id) => id.trim())
-        .where((id) => id.isNotEmpty)
-        .toSet();
+    final savedOverrides = ref.watch(optimisticSavedJobsProvider);
+    final activeSavedIds = resolveEffectiveSavedJobIds(
+      candidateState.value?.savedJobIds ?? widget.savedJobIds,
+      savedOverrides,
+    ).toSet();
 
     // If candidate has no saved jobs, immediately show appropriate empty state
     if (activeSavedIds.isEmpty) {
@@ -1120,11 +1161,15 @@ class _SavedJobsViewState extends ConsumerState<_SavedJobsView>
     return StreamBuilder<List<JobModel>>(
       stream: _stream,
       builder: (context, snapshot) {
-        if (snapshot.hasData && _timeoutTimer?.isActive == true) {
-          _timeoutTimer?.cancel();
+        if (snapshot.hasData) {
+          _cachedJobs = snapshot.data!;
+          if (_timeoutTimer?.isActive == true) {
+            _timeoutTimer?.cancel();
+          }
         }
 
-        if (snapshot.connectionState == ConnectionState.waiting) {
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            _cachedJobs.isEmpty) {
           if (_isSlowConnection) {
             return Center(
               child: Padding(
@@ -1206,7 +1251,7 @@ class _SavedJobsViewState extends ConsumerState<_SavedJobsView>
           );
         }
 
-        final allJobs = snapshot.data ?? [];
+        final allJobs = snapshot.data ?? _cachedJobs;
         // Strictly filter to ensure only jobs whose ID belongs to current candidate's saved list appear
         final jobs = allJobs
             .where((job) => activeSavedIds.contains(job.jobId))
@@ -1224,9 +1269,15 @@ class _SavedJobsViewState extends ConsumerState<_SavedJobsView>
           itemCount: jobs.length,
           padding: const EdgeInsets.all(24),
           itemBuilder: (context, index) {
+            final job = jobs[index];
             return Padding(
               padding: const EdgeInsets.only(bottom: 16),
-              child: JobCard(job: jobs[index], isSaved: true),
+              child: JobCard(
+                key: ValueKey('saved_job_${job.jobId}'),
+                job: job,
+                isSaved: true,
+                onTap: () => _openJobDetails(context, job),
+              ),
             );
           },
         );

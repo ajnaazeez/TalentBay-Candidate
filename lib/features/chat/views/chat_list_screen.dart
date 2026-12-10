@@ -230,10 +230,15 @@ class _ChatListTile extends ConsumerWidget {
                         children: [
                           Expanded(
                             child: Text(
-                              chat.decryptedLastMessage,
+                              chat.hasAnyBlock
+                                  ? 'Blocked conversation'
+                                  : chat.decryptedLastMessage,
                               style: TextStyle(
-                                color: subTextColor,
+                                color: chat.hasAnyBlock ? Colors.red : subTextColor,
                                 fontSize: 13,
+                                fontStyle: chat.hasAnyBlock
+                                    ? FontStyle.italic
+                                    : FontStyle.normal,
                                 fontWeight: chat.decryptedLastMessage.isEmpty
                                     ? FontWeight.w300
                                     : FontWeight.normal,

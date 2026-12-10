@@ -20,6 +20,78 @@ class JobRepository {
   FirebaseFunctions get _functions =>
       _injectedFunctions ?? FirebaseFunctions.instanceFor(region: 'us-central1');
 
+  /// Enriches job documents with company name & logo in parallel using [_companyCache].
+  Future<List<JobModel>> _enrichJobsFromDocs(
+    Iterable<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+  ) async {
+    final missingCompanyIds = <String>{};
+    for (final doc in docs) {
+      final data = doc.data();
+      final cId = data['companyId']?.toString();
+      final hasCompanyName =
+          data['companyName'] != null &&
+          data['companyName'].toString().trim().isNotEmpty;
+      if (cId != null &&
+          cId.isNotEmpty &&
+          !_companyCache.containsKey(cId) &&
+          !hasCompanyName) {
+        missingCompanyIds.add(cId);
+      }
+    }
+
+    if (missingCompanyIds.isNotEmpty) {
+      await Future.wait(
+        missingCompanyIds.map((cId) async {
+          try {
+            final companyDoc = await _firestore
+                .collection('companies')
+                .doc(cId)
+                .get()
+                .timeout(const Duration(seconds: 3));
+            if (companyDoc.exists && companyDoc.data() != null) {
+              final profile =
+                  companyDoc.data()!['profile'] as Map<String, dynamic>?;
+              if (profile != null) {
+                _companyCache[cId] = profile;
+              }
+            }
+          } catch (e) {
+            debugPrint(
+              '[JobRepository] Prefetch notice for company $cId: $e',
+            );
+          }
+        }),
+      );
+    }
+
+    final jobs = <JobModel>[];
+    for (final doc in docs) {
+      try {
+        final data = doc.data();
+        var job = JobModel.fromMap(data, documentId: doc.id);
+
+        if (job.companyId.isNotEmpty &&
+            _companyCache.containsKey(job.companyId)) {
+          final profile = _companyCache[job.companyId]!;
+          job = job.copyWith(
+            companyName:
+                (job.companyName == null || job.companyName!.isEmpty)
+                    ? profile['companyName']?.toString()
+                    : job.companyName,
+            companyLogoUrl:
+                (job.companyLogoUrl == null || job.companyLogoUrl!.isEmpty)
+                    ? profile['logoUrl']?.toString()
+                    : job.companyLogoUrl,
+          );
+        }
+        jobs.add(job);
+      } catch (e) {
+        debugPrint('[JobRepository] Error parsing job doc ${doc.id}: $e');
+      }
+    }
+    return jobs;
+  }
+
   // Fetch all jobs and enrich with Company info
   Stream<List<JobModel>> getJobsStream() {
     return _firestore
@@ -29,72 +101,7 @@ class JobRepository {
         .snapshots()
         .asyncMap((snapshot) async {
           try {
-            // Identify unique missing company IDs to fetch in parallel (batching roundtrips)
-            final missingCompanyIds = <String>{};
-            for (final doc in snapshot.docs) {
-              final data = doc.data();
-              final cId = data['companyId']?.toString();
-              final hasCompanyName = (data['companyName'] != null &&
-                  data['companyName'].toString().trim().isNotEmpty);
-              if (cId != null &&
-                  cId.isNotEmpty &&
-                  !_companyCache.containsKey(cId) &&
-                  !hasCompanyName) {
-                missingCompanyIds.add(cId);
-              }
-            }
-
-            if (missingCompanyIds.isNotEmpty) {
-              await Future.wait(
-                missingCompanyIds.map((cId) async {
-                  try {
-                    final companyDoc = await _firestore
-                        .collection('companies')
-                        .doc(cId)
-                        .get()
-                        .timeout(const Duration(seconds: 3));
-                    if (companyDoc.exists && companyDoc.data() != null) {
-                      final profile =
-                          companyDoc.data()!['profile'] as Map<String, dynamic>?;
-                      if (profile != null) {
-                        _companyCache[cId] = profile;
-                      }
-                    }
-                  } catch (e) {
-                    debugPrint(
-                        '[JobRepository] Prefetch notice for company $cId: $e');
-                  }
-                }),
-              );
-            }
-
-            final jobs = <JobModel>[];
-            for (final doc in snapshot.docs) {
-              try {
-                final data = doc.data();
-                var job = JobModel.fromMap(data, documentId: doc.id);
-
-                // Enrich with cached Company Info if missing from job doc
-                if (job.companyId.isNotEmpty &&
-                    _companyCache.containsKey(job.companyId)) {
-                  final profile = _companyCache[job.companyId]!;
-                  job = job.copyWith(
-                    companyName: (job.companyName == null ||
-                            job.companyName!.isEmpty)
-                        ? profile['companyName']?.toString()
-                        : job.companyName,
-                    companyLogoUrl: (job.companyLogoUrl == null ||
-                            job.companyLogoUrl!.isEmpty)
-                        ? profile['logoUrl']?.toString()
-                        : job.companyLogoUrl,
-                  );
-                }
-                jobs.add(job);
-              } catch (e) {
-                debugPrint('[JobRepository] Error parsing job doc ${doc.id}: $e');
-              }
-            }
-            return jobs;
+            return await _enrichJobsFromDocs(snapshot.docs);
           } catch (e, stack) {
             debugPrint('[JobRepository] Error in getJobsStream: $e\n$stack');
             return <JobModel>[];
@@ -292,45 +299,18 @@ class JobRepository {
         .where(FieldPath.documentId, whereIn: idsToFetch)
         .snapshots()
         .asyncMap((snapshot) async {
-          final jobs = <JobModel>[];
-          for (final doc in snapshot.docs) {
-            var job = JobModel.fromMap(doc.data(), documentId: doc.id);
-
-            // Filter out closed jobs
-            if (job.status == 'closed') {
-              continue;
-            }
-
-            // Strictly ensure the returned job matches one of the requested saved IDs
-            if (!cleanIds.contains(job.jobId) && !cleanIds.contains(doc.id)) {
-              continue;
-            }
-
-            // Enrich with company info
-            try {
-              if (job.companyId.isNotEmpty) {
-                final companyDoc = await _firestore
-                    .collection('companies')
-                    .doc(job.companyId)
-                    .get();
-                if (companyDoc.exists) {
-                  final companyData = companyDoc.data();
-                  if (companyData != null && companyData['profile'] != null) {
-                    final profile =
-                        companyData['profile'] as Map<String, dynamic>;
-                    job = job.copyWith(
-                      companyName: profile['companyName'],
-                      companyLogoUrl: profile['logoUrl'],
-                    );
-                  }
-                }
-              }
-            } catch (e) {
-              // ignore
-            }
-            jobs.add(job);
-          }
-          return jobs;
+          final docIdsById = <String, bool>{
+            for (final doc in snapshot.docs) doc.id: true,
+          };
+          final enriched = await _enrichJobsFromDocs(snapshot.docs);
+          return enriched
+              .where(
+                (job) =>
+                    job.status != 'closed' &&
+                    (cleanIds.contains(job.jobId) ||
+                        docIdsById.containsKey(job.jobId)),
+              )
+              .toList();
         })
         .asBroadcastStream();
   }
@@ -358,4 +338,8 @@ class JobRepository {
       'applicationStatus': 'rejected', // Or 'declined'
     });
   }
+
+  // Reject a pending recruiter invitation
+  Future<void> rejectInvitation(String applicationId) =>
+      declineInvitation(applicationId);
 }

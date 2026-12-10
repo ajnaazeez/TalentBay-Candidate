@@ -215,5 +215,122 @@ void main() {
         expect(viewRect.size.height, equals(startRect.size.height));
       },
     );
+
+    testWidgets(
+      'Personal Preparation Plan wraps long roadmap card headings without horizontal overflow across mobile screen sizes',
+      (tester) async {
+        const longSkillHeading =
+            'C#, .NET Core, Python, React.js, TypeScript & Cloud Architecture';
+        final fakeRepo = _FakeAssessmentRepository([]);
+        final fakeCandidate = _sampleCandidate();
+        final aiGuidance = <String, dynamic>{
+          'overallSummary':
+              'You demonstrate exceptional strengths in core leadership skills.',
+          'skillsToStrengthen': [
+            {
+              'skill': longSkillHeading,
+              'guidance':
+                  'Enhance your full-stack and cloud development proficiency to build robust modern applications.',
+              'roadmapSteps': [
+                {
+                  'stepNumber': 1,
+                  'title':
+                      'Build the basics across multi-language full-stack ecosystems',
+                  'description':
+                      'Review core syntax and foundational architectural patterns.',
+                  'actionHeader': 'LEARN',
+                  'actionItems': [
+                    'Review object-oriented principles in C# and Python',
+                  ],
+                },
+                {
+                  'stepNumber': 2,
+                  'title': 'Practice',
+                  'description':
+                      'Apply your knowledge through hands-on coding projects.',
+                  'actionHeader': 'DO',
+                  'actionItems': ['Build a full-stack microservice demo'],
+                },
+              ],
+            },
+          ],
+        };
+
+        final screenConfigs = <({Size size, double textScale})>[
+          (size: const Size(290, 800), textScale: 1.0),
+          (size: const Size(320, 640), textScale: 1.0),
+          (size: const Size(360, 780), textScale: 1.0),
+          (size: const Size(412, 915), textScale: 1.3),
+        ];
+
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        for (final cfg in screenConfigs) {
+          tester.view.physicalSize = cfg.size;
+          tester.view.devicePixelRatio = 1.0;
+
+          await tester.pumpWidget(
+            ProviderScope(
+              overrides: [
+                assessmentRepositoryProvider.overrideWithValue(fakeRepo),
+                candidateControllerProvider.overrideWith(
+                  () => _FakeCandidateController(fakeCandidate),
+                ),
+              ],
+              child: MaterialApp(
+                theme: AppTheme.lightTheme,
+                darkTheme: AppTheme.darkTheme,
+                themeMode: ThemeMode.dark,
+                builder: (context, child) => MediaQuery(
+                  data: MediaQuery.of(context).copyWith(
+                    textScaler: TextScaler.linear(cfg.textScale),
+                  ),
+                  child: child!,
+                ),
+                home: CareerReadinessScreen(
+                  initialAiGuidance: aiGuidance,
+                ),
+              ),
+            ),
+          );
+
+          await tester.pumpAndSettle();
+
+          // Any RenderFlex overflow triggers a Flutter error captured by tester.takeException().
+          expect(tester.takeException(), isNull);
+          expect(find.text('Personal Preparation Plan'), findsOneWidget);
+
+          final headingFinder = find.text(longSkillHeading.toUpperCase());
+          final badgeFinder = find.text('YOUR PLAN');
+          expect(headingFinder, findsOneWidget);
+          expect(badgeFinder, findsOneWidget);
+
+          final headingRect = tester.getRect(headingFinder);
+          final badgeRect = tester.getRect(badgeFinder);
+
+          expect(
+            headingRect.right,
+            lessThanOrEqualTo(badgeRect.left),
+            reason:
+                'Roadmap heading should stay left of YOUR PLAN badge at ${cfg.size}',
+          );
+          expect(
+            badgeRect.right,
+            lessThanOrEqualTo(cfg.size.width),
+            reason:
+                'YOUR PLAN badge must stay inside viewport width ${cfg.size.width}',
+          );
+          // Long title should wrap onto multiple lines cleanly.
+          expect(
+            headingRect.height,
+            greaterThan(22.0),
+            reason: 'Long skill heading should wrap into multiple lines',
+          );
+        }
+      },
+    );
   });
 }

@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
+import 'package:intl/intl.dart';
 import 'package:talentbay_candidate/core/constants/payment_constants.dart';
 import 'package:talentbay_candidate/core/utils/platform_utils.dart';
 import 'package:talentbay_candidate/features/candidate/controllers/candidate_controller.dart';
@@ -37,7 +38,9 @@ class SubscriptionPromptDialog extends ConsumerWidget {
     final paymentNotice = ref.watch(paymentNoticeProvider);
     final controller = ref.read(subscriptionControllerProvider.notifier);
     final user = ref.watch(candidateControllerProvider).value;
-    final hasUsedTrial = user?.hasUsedTrial ?? false;
+    final hasActiveSubscription = user?.hasActivePaidPremium ?? false;
+    final activePlanId = (user?.subscriptionPlanId ?? '').trim().toLowerCase();
+    final activeAppleId = (user?.appleSubscriptionId ?? '').trim().toLowerCase();
 
     // Show supported paid plans (1 month, 3 months, 6 months)
     final plansToShow = PaymentConstants.subscriptionPlans;
@@ -63,7 +66,7 @@ class SubscriptionPromptDialog extends ConsumerWidget {
 
     final titleText = customTitle ?? 'PREMIUM SUBSCRIPTION REQUIRED';
     final subtitleText = customMessage ??
-        'Upgrade to Premium for full access to Skill Assessments, Career Readiness, and clean CV downloads.';
+        'Upgrade to Premium for full access to Skill Assessments, Career Readiness, Mentorship, and clean CV downloads.';
 
     String getDisplayPrice(Map<String, dynamic> plan) {
       if (Platform.isAndroid) {
@@ -205,7 +208,20 @@ class SubscriptionPromptDialog extends ConsumerWidget {
                   _buildBenefitRow(context, 'Applying for the job'),
                   _buildBenefitRow(context, 'Chat with this recruiter'),
                   _buildBenefitRow(context, 'Score this assessment'),
+                  _buildBenefitRow(context, '1-on-1 Career Mentorship'),
                   const SizedBox(height: 24),
+
+                  if (hasActiveSubscription) ...[
+                    _buildActiveSubscriptionBanner(
+                      context,
+                      isDark: isDark,
+                      expiryDate: user?.subscriptionExpiryDate,
+                      status: user?.subscriptionStatus,
+                      activePlanId: activePlanId,
+                      plans: plansToShow,
+                    ),
+                    const SizedBox(height: 20),
+                  ],
 
                   // Informational Note: Platform Subscription Fee
                   Container(
@@ -260,6 +276,17 @@ class SubscriptionPromptDialog extends ConsumerWidget {
 
                   // Plans
                   ...plansToShow.map((plan) {
+                    final planId =
+                        (plan['id']?.toString() ?? '').trim().toLowerCase();
+                    final planAppleId =
+                        (plan['appleProductId']?.toString() ?? '')
+                            .trim()
+                            .toLowerCase();
+                    final isActivePlan = hasActiveSubscription &&
+                        ((planId.isNotEmpty && activePlanId == planId) ||
+                            (planAppleId.isNotEmpty &&
+                                (activePlanId == planAppleId ||
+                                    activeAppleId == planAppleId)));
                     return _buildPlanCard(
                       context,
                       plan,
@@ -273,6 +300,7 @@ class SubscriptionPromptDialog extends ConsumerWidget {
                       },
                       subtitleText: getPlanSubtitle(plan),
                       customOfferTag: getPlanOfferTag(plan),
+                      isActivePlan: isActivePlan,
                     );
                   }),
 
@@ -374,6 +402,92 @@ class SubscriptionPromptDialog extends ConsumerWidget {
     );
   }
 
+  Widget _buildActiveSubscriptionBanner(
+    BuildContext context, {
+    required bool isDark,
+    required DateTime? expiryDate,
+    required String? status,
+    required String activePlanId,
+    required List<Map<String, dynamic>> plans,
+  }) {
+    final theme = Theme.of(context);
+    String matchedPlanTitle = 'Premium Subscription';
+    for (final p in plans) {
+      final pid = (p['id']?.toString() ?? '').trim().toLowerCase();
+      if (pid.isNotEmpty && pid == activePlanId) {
+        matchedPlanTitle = p['title']?.toString() ?? matchedPlanTitle;
+        break;
+      }
+    }
+    final isCancelled = (status ?? '').trim().toLowerCase() == 'cancelled';
+    final expiryText = expiryDate != null
+        ? '${isCancelled ? 'Valid until' : 'Active until'} ${DateFormat('dd MMM yyyy').format(expiryDate)}'
+        : null;
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isDark
+            ? const Color(0xFF10B981).withValues(alpha: 0.12)
+            : const Color(0xFFECFDF5),
+        border: Border.all(
+          color: const Color(0xFF10B981),
+          width: 1.2,
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          const Icon(
+            Icons.verified_user,
+            color: Color(0xFF10B981),
+            size: 20,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  matchedPlanTitle,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                    color: theme.colorScheme.onSurface,
+                  ),
+                ),
+                if (expiryText != null) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    expiryText,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: theme.colorScheme.onSurface.withValues(alpha: 0.75),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            color: const Color(0xFF10B981),
+            child: const Text(
+              'ACTIVE',
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w800,
+                color: Colors.white,
+                letterSpacing: 0.6,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildPlanCard(
     BuildContext context,
     Map<String, dynamic> plan,
@@ -384,6 +498,7 @@ class SubscriptionPromptDialog extends ConsumerWidget {
     VoidCallback onTap, {
     String? subtitleText,
     String? customOfferTag,
+    bool isActivePlan = false,
   }) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
@@ -398,8 +513,10 @@ class SubscriptionPromptDialog extends ConsumerWidget {
           child: Container(
             decoration: BoxDecoration(
               border: Border.all(
-                color: theme.colorScheme.onSurface.withOpacity(0.1),
-                width: 1,
+                color: isActivePlan
+                    ? const Color(0xFF10B981)
+                    : theme.colorScheme.onSurface.withOpacity(0.1),
+                width: isActivePlan ? 1.5 : 1,
               ),
               color: isDark ? Colors.grey[900] : Colors.white,
             ),
@@ -410,22 +527,38 @@ class SubscriptionPromptDialog extends ConsumerWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Flexible(
-                            child: Text(
-                              titleText,
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                                letterSpacing: 1.0,
-                                color: theme.colorScheme.onSurface,
-                              ),
-                              overflow: TextOverflow.ellipsis,
+                          Text(
+                            titleText,
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 1.0,
+                              color: theme.colorScheme.onSurface,
                             ),
                           ),
-                          if (offer != null && !isUsed) ...[
-                            const SizedBox(width: 8),
+                          if (isActivePlan)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2,
+                              ),
+                              color: const Color(0xFF10B981),
+                              child: const Text(
+                                'ACTIVE',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white,
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
+                            ),
+                          if (offer != null && !isUsed)
                             Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 8,
@@ -442,7 +575,6 @@ class SubscriptionPromptDialog extends ConsumerWidget {
                                 ),
                               ),
                             ),
-                          ],
                         ],
                       ),
                       const SizedBox(height: 4),

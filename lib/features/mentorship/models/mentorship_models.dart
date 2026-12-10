@@ -51,6 +51,7 @@ enum MentorshipRequestStatus {
       case 'accepted':
         return MentorshipRequestStatus.accepted;
       case 'declined':
+      case 'rejected':
         return MentorshipRequestStatus.declined;
       case 'cancelled':
         return MentorshipRequestStatus.cancelled;
@@ -244,6 +245,9 @@ class MentorChatThreadModel {
   final int unreadCountCandidate;
   final DateTime? createdAt;
   final DateTime? updatedAt;
+  final List<String> blockedBy;
+  final bool isBlocked;
+  final DateTime? blockedAt;
 
   const MentorChatThreadModel({
     required this.chatId,
@@ -262,12 +266,22 @@ class MentorChatThreadModel {
     this.unreadCountCandidate = 0,
     this.createdAt,
     this.updatedAt,
+    this.blockedBy = const [],
+    this.isBlocked = false,
+    this.blockedAt,
   });
+
+  bool get hasAnyBlock => isBlocked || blockedBy.isNotEmpty;
+
+  bool isBlockedBy(String uid) =>
+      uid.trim().isNotEmpty && blockedBy.contains(uid.trim());
 
   factory MentorChatThreadModel.fromMap(
     Map<String, dynamic> map, {
     String? docId,
   }) {
+    final parsedBlockedBy = _parseStringList(map['blockedBy']);
+    final explicitBlocked = map['isBlocked'] == true;
     return MentorChatThreadModel(
       chatId: (map['chatId']?.toString().trim().isNotEmpty ?? false)
           ? map['chatId'].toString().trim()
@@ -293,9 +307,14 @@ class MentorChatThreadModel {
           : 0,
       createdAt: parseMentorshipDate(map['createdAt']),
       updatedAt: parseMentorshipDate(map['updatedAt']),
+      blockedBy: parsedBlockedBy,
+      isBlocked: explicitBlocked || parsedBlockedBy.isNotEmpty,
+      blockedAt: parseMentorshipDate(map['blockedAt']),
     );
   }
 }
+
+const String kDeletedMentorMessageMarker = '🚫 This message was deleted';
 
 class MentorChatMessageModel {
   final String messageId;
@@ -306,6 +325,7 @@ class MentorChatMessageModel {
   final DateTime? timestamp;
   final bool isRead;
   final bool isEdited;
+  final bool isDeleted;
 
   const MentorChatMessageModel({
     required this.messageId,
@@ -316,12 +336,30 @@ class MentorChatMessageModel {
     this.timestamp,
     this.isRead = false,
     this.isEdited = false,
+    this.isDeleted = false,
   });
+
+  bool get deleted =>
+      isDeleted ||
+      content.trim() == kDeletedMentorMessageMarker ||
+      content.trim() == 'This message was deleted';
+
+  String displayContentFor({required bool isMine}) {
+    if (deleted) {
+      return isMine ? 'You deleted this message' : 'This message was deleted';
+    }
+    return content;
+  }
 
   factory MentorChatMessageModel.fromMap(
     Map<String, dynamic> map, {
     String? docId,
   }) {
+    final content = map['content']?.toString() ?? '';
+    final isDeleted = map['isDeleted'] == true ||
+        map['deletedForEveryone'] == true ||
+        content.trim() == kDeletedMentorMessageMarker ||
+        content.trim() == 'This message was deleted';
     return MentorChatMessageModel(
       messageId: (map['messageId']?.toString().trim().isNotEmpty ?? false)
           ? map['messageId'].toString().trim()
@@ -329,10 +367,11 @@ class MentorChatMessageModel {
       chatId: map['chatId']?.toString().trim() ?? '',
       senderId: map['senderId']?.toString().trim() ?? '',
       senderRole: map['senderRole']?.toString().trim() ?? 'candidate',
-      content: map['content']?.toString() ?? '',
+      content: content,
       timestamp: parseMentorshipDate(map['timestamp']),
       isRead: map['isRead'] == true,
       isEdited: map['isEdited'] == true,
+      isDeleted: isDeleted,
     );
   }
 }

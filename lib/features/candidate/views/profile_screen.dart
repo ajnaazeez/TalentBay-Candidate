@@ -1184,6 +1184,37 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
     );
   }
 
+  Future<void> _confirmDeleteProfileEntry({
+    required String title,
+    required String itemLabel,
+    required VoidCallback onConfirm,
+  }) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(
+          itemLabel.trim().isNotEmpty
+              ? 'Are you sure you want to delete "$itemLabel"?'
+              : 'Are you sure you want to delete this entry?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      onConfirm();
+    }
+  }
+
   Widget _buildEmploymentDetails(CandidateModel candidate) {
     final theme = Theme.of(context);
     return _buildSectionCard(
@@ -1227,7 +1258,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
               ),
             )
           : Column(
-              children: candidate.workExperience.map((exp) {
+              children: candidate.workExperience.asMap().entries.map((entry) {
+                final expIndex = entry.key;
+                final exp = entry.value;
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 24.0),
                   child: Row(
@@ -1261,47 +1294,84 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                                     ),
                                   ),
                                 ),
-                                GestureDetector(
-                                  onTap: () async {
-                                    final result =
-                                        await Navigator.push<WorkExperience>(
-                                          context,
-                                          MaterialPageRoute(
-                                            builder: (context) =>
-                                                AddEditExperienceScreen(
-                                                  initialExperience: exp,
-                                                ),
-                                          ),
-                                        );
-                                    if (result != null) {
-                                      final updatedList =
-                                          List<WorkExperience>.from(
-                                            candidate.workExperience,
-                                          );
-                                      final idx = updatedList.indexWhere(
-                                        (e) => e.id == exp.id,
-                                      );
-                                      if (idx != -1) {
-                                        updatedList[idx] = result;
-                                        _updatePartialProfile(
-                                          candidate.copyWith(
-                                            workExperience: updatedList,
-                                          ),
-                                          {
-                                            'workExperience': updatedList
-                                                .map((e) => e.toMap())
-                                                .toList(),
-                                          },
-                                        );
-                                      }
-                                    }
-                                  },
-                                  child: Icon(
-                                    Icons.edit_outlined,
-                                    size: 16,
-                                    color: theme.colorScheme.onSurface
-                                        .withOpacity(0.4),
-                                  ),
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    GestureDetector(
+                                      onTap: () async {
+                                        final result =
+                                            await Navigator.push<WorkExperience>(
+                                              context,
+                                              MaterialPageRoute(
+                                                builder: (context) =>
+                                                    AddEditExperienceScreen(
+                                                      initialExperience: exp,
+                                                    ),
+                                              ),
+                                            );
+                                        if (result != null) {
+                                          final updatedList =
+                                              List<WorkExperience>.from(
+                                                candidate.workExperience,
+                                              );
+                                          if (expIndex >= 0 &&
+                                              expIndex < updatedList.length) {
+                                            updatedList[expIndex] = result;
+                                            _updatePartialProfile(
+                                              candidate.copyWith(
+                                                workExperience: updatedList,
+                                              ),
+                                              {
+                                                'workExperience': updatedList
+                                                    .map((e) => e.toMap())
+                                                    .toList(),
+                                              },
+                                            );
+                                          }
+                                        }
+                                      },
+                                      child: Icon(
+                                        Icons.edit_outlined,
+                                        size: 16,
+                                        color: theme.colorScheme.onSurface
+                                            .withOpacity(0.4),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 14),
+                                    GestureDetector(
+                                      onTap: () => _confirmDeleteProfileEntry(
+                                        title: 'Delete Experience',
+                                        itemLabel: exp.jobTitle,
+                                        onConfirm: () {
+                                          final updatedList =
+                                              List<WorkExperience>.from(
+                                                candidate.workExperience,
+                                              );
+                                          if (expIndex >= 0 &&
+                                              expIndex < updatedList.length) {
+                                            updatedList.removeAt(expIndex);
+                                            _updatePartialProfile(
+                                              candidate.copyWith(
+                                                workExperience: updatedList,
+                                              ),
+                                              {
+                                                'workExperience': updatedList
+                                                    .map((e) => e.toMap())
+                                                    .toList(),
+                                              },
+                                              successMessage:
+                                                  'Experience deleted',
+                                            );
+                                          }
+                                        },
+                                      ),
+                                      child: Icon(
+                                        Icons.delete_outline,
+                                        size: 17,
+                                        color: Colors.red.withOpacity(0.75),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
@@ -1391,7 +1461,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
               ),
             )
           : Column(
-              children: candidate.education.map((edu) {
+              children: candidate.education.asMap().entries.map((entry) {
+                final eduIndex = entry.key;
+                final edu = entry.value;
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 24.0),
                   child: Row(
@@ -1424,46 +1496,84 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                                     ),
                                   ),
                                 ),
-                                GestureDetector(
-                                  onTap: () async {
-                                    final result =
-                                        await Navigator.push<Education>(
-                                          context,
-                                          MaterialPageRoute(
-                                            builder: (context) =>
-                                                AddEditEducationScreen(
-                                                  initialEducation: edu,
-                                                ),
-                                          ),
-                                        );
-                                    if (result != null) {
-                                      final updatedList = List<Education>.from(
-                                        candidate.education,
-                                      );
-                                      final idx = updatedList.indexWhere(
-                                        (e) => e.id == edu.id,
-                                      );
-                                      if (idx != -1) {
-                                        updatedList[idx] = result;
-                                        _updatePartialProfile(
-                                          candidate.copyWith(
-                                            education: updatedList,
-                                          ),
-                                          {
-                                            'education': updatedList
-                                                .map((e) => e.toMap())
-                                                .toList(),
-                                          },
-                                        );
-                                      }
-                                    }
-                                  },
-                                  child: Icon(
-                                    Icons.edit_outlined,
-                                    size: 16,
-                                    color: theme.colorScheme.onSurface
-                                        .withOpacity(0.4),
-                                  ),
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    GestureDetector(
+                                      onTap: () async {
+                                        final result =
+                                            await Navigator.push<Education>(
+                                              context,
+                                              MaterialPageRoute(
+                                                builder: (context) =>
+                                                    AddEditEducationScreen(
+                                                      initialEducation: edu,
+                                                    ),
+                                              ),
+                                            );
+                                        if (result != null) {
+                                          final updatedList =
+                                              List<Education>.from(
+                                                candidate.education,
+                                              );
+                                          if (eduIndex >= 0 &&
+                                              eduIndex < updatedList.length) {
+                                            updatedList[eduIndex] = result;
+                                            _updatePartialProfile(
+                                              candidate.copyWith(
+                                                education: updatedList,
+                                              ),
+                                              {
+                                                'education': updatedList
+                                                    .map((e) => e.toMap())
+                                                    .toList(),
+                                              },
+                                            );
+                                          }
+                                        }
+                                      },
+                                      child: Icon(
+                                        Icons.edit_outlined,
+                                        size: 16,
+                                        color: theme.colorScheme.onSurface
+                                            .withOpacity(0.4),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 14),
+                                    GestureDetector(
+                                      onTap: () => _confirmDeleteProfileEntry(
+                                        title: 'Delete Education',
+                                        itemLabel: edu.degree,
+                                        onConfirm: () {
+                                          final updatedList =
+                                              List<Education>.from(
+                                                candidate.education,
+                                              );
+                                          if (eduIndex >= 0 &&
+                                              eduIndex < updatedList.length) {
+                                            updatedList.removeAt(eduIndex);
+                                            _updatePartialProfile(
+                                              candidate.copyWith(
+                                                education: updatedList,
+                                              ),
+                                              {
+                                                'education': updatedList
+                                                    .map((e) => e.toMap())
+                                                    .toList(),
+                                              },
+                                              successMessage:
+                                                  'Education deleted',
+                                            );
+                                          }
+                                        },
+                                      ),
+                                      child: Icon(
+                                        Icons.delete_outline,
+                                        size: 17,
+                                        color: Colors.red.withOpacity(0.75),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
@@ -2202,7 +2312,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
               ),
             )
           : Column(
-              children: candidate.projects.map((project) {
+              children: candidate.projects.asMap().entries.map((entry) {
+                final projIndex = entry.key;
+                final project = entry.value;
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 24.0),
                   child: Row(
@@ -2235,48 +2347,85 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                                     ),
                                   ),
                                 ),
-                                IconButton(
-                                  icon: Icon(
-                                    Icons.edit_outlined,
-                                    size: 18,
-                                    color: theme.colorScheme.onSurface
-                                        .withOpacity(0.4),
-                                  ),
-                                  padding: EdgeInsets.zero,
-                                  constraints: const BoxConstraints(),
-                                  onPressed: () async {
-                                    final result =
-                                        await Navigator.push<Project>(
-                                          context,
-                                          MaterialPageRoute(
-                                            builder: (context) =>
-                                                AddEditProjectScreen(
-                                                  initialProject: project,
-                                                ),
-                                          ),
-                                        );
-                                    if (result != null) {
-                                      final updatedList = List<Project>.from(
-                                        candidate.projects,
-                                      );
-                                      final index = updatedList.indexWhere(
-                                        (e) => e.id == project.id,
-                                      );
-                                      if (index != -1) {
-                                        updatedList[index] = result;
-                                        _updatePartialProfile(
-                                          candidate.copyWith(
-                                            projects: updatedList,
-                                          ),
-                                          {
-                                            'projects': updatedList
-                                                .map((p) => p.toMap())
-                                                .toList(),
-                                          },
-                                        );
-                                      }
-                                    }
-                                  },
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      icon: Icon(
+                                        Icons.edit_outlined,
+                                        size: 18,
+                                        color: theme.colorScheme.onSurface
+                                            .withOpacity(0.4),
+                                      ),
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(),
+                                      onPressed: () async {
+                                        final result =
+                                            await Navigator.push<Project>(
+                                              context,
+                                              MaterialPageRoute(
+                                                builder: (context) =>
+                                                    AddEditProjectScreen(
+                                                      initialProject: project,
+                                                    ),
+                                              ),
+                                            );
+                                        if (result != null) {
+                                          final updatedList = List<Project>.from(
+                                            candidate.projects,
+                                          );
+                                          if (projIndex >= 0 &&
+                                              projIndex < updatedList.length) {
+                                            updatedList[projIndex] = result;
+                                            _updatePartialProfile(
+                                              candidate.copyWith(
+                                                projects: updatedList,
+                                              ),
+                                              {
+                                                'projects': updatedList
+                                                    .map((p) => p.toMap())
+                                                    .toList(),
+                                              },
+                                            );
+                                          }
+                                        }
+                                      },
+                                    ),
+                                    const SizedBox(width: 12),
+                                    IconButton(
+                                      icon: Icon(
+                                        Icons.delete_outline,
+                                        size: 18,
+                                        color: Colors.red.withOpacity(0.75),
+                                      ),
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(),
+                                      onPressed: () => _confirmDeleteProfileEntry(
+                                        title: 'Delete Project',
+                                        itemLabel: project.title,
+                                        onConfirm: () {
+                                          final updatedList = List<Project>.from(
+                                            candidate.projects,
+                                          );
+                                          if (projIndex >= 0 &&
+                                              projIndex < updatedList.length) {
+                                            updatedList.removeAt(projIndex);
+                                            _updatePartialProfile(
+                                              candidate.copyWith(
+                                                projects: updatedList,
+                                              ),
+                                              {
+                                                'projects': updatedList
+                                                    .map((p) => p.toMap())
+                                                    .toList(),
+                                              },
+                                              successMessage: 'Project deleted',
+                                            );
+                                          }
+                                        },
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),

@@ -131,6 +131,23 @@ class _FakeMentorshipRepository implements MentorshipRepositoryBase {
   }
 
   @override
+  Stream<MentorChatThreadModel?> watchChatById(String chatId) async* {
+    yield await getChatById(chatId);
+  }
+
+  @override
+  Future<void> blockUser({
+    required String chatId,
+    required String userId,
+  }) async {}
+
+  @override
+  Future<void> unblockUser({
+    required String chatId,
+    required String userId,
+  }) async {}
+
+  @override
   Stream<List<MentorChatMessageModel>> watchMessages(String chatId) =>
       Stream.value(messagesByChat[chatId] ?? const []);
 
@@ -139,6 +156,19 @@ class _FakeMentorshipRepository implements MentorshipRepositoryBase {
     required String chatId,
     required String senderId,
     required String content,
+  }) async {}
+
+  @override
+  Future<void> deleteMessage({
+    required String chatId,
+    required String messageId,
+  }) async {}
+
+  @override
+  Future<void> editMessage({
+    required String chatId,
+    required String messageId,
+    required String newContent,
   }) async {}
 
   @override

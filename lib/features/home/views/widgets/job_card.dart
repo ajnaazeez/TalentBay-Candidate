@@ -24,16 +24,22 @@ class JobCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    // We check saved status from provider if not explicitly passed,
-    // but better to rely on passed parameter for list purity or check here.
-    // For simplicity, let's just use the passed parameter or let the parent handle logic.
-    // Actually, handling save toggle here is convenient.
-    final candidateState = ref.watch(candidateControllerProvider);
+    final candidateUid = ref.watch(
+      candidateControllerProvider.select((s) => s.value?.uid),
+    );
+    final savedJobIds = ref.watch(
+      candidateControllerProvider.select((s) => s.value?.savedJobIds),
+    );
+    final optimisticSaved = ref.watch(
+      optimisticSavedJobsProvider.select((m) => m[job.jobId]),
+    );
+    final hasCandidateData = candidateUid != null;
     final isActuallySaved =
-        candidateState.value?.savedJobIds.contains(job.jobId) ?? false;
+        savedJobIds?.contains(job.jobId) ?? false;
 
-    // Use isActuallySaved over isSaved if candidate is logged in
-    final showSaved = candidateState.value != null ? isActuallySaved : isSaved;
+    // Optimistic state flips immediately on tap, falling back to stream/prop.
+    final showSaved =
+        optimisticSaved ?? (hasCandidateData ? isActuallySaved : isSaved);
 
     // Dynamic Theme
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -169,7 +175,7 @@ class JobCard extends ConsumerWidget {
                                   ),
                                 ),
                               ],
-                              if (candidateState.value?.uid != null) ...[
+                              if (candidateUid != null) ...[
                                 () {
                                   final requiredSkills = job.skillsRequired.isNotEmpty
                                       ? job.skillsRequired
@@ -178,9 +184,7 @@ class JobCard extends ConsumerWidget {
                                     return const SizedBox.shrink();
                                   }
                                   final assessmentsAsync = ref.watch(
-                                    candidateAssessmentsProvider(
-                                      candidateState.value!.uid,
-                                    ),
+                                    candidateAssessmentsProvider(candidateUid),
                                   );
                                   final results = assessmentsAsync.value;
                                   if (results == null || results.isEmpty) {
@@ -240,32 +244,38 @@ class JobCard extends ConsumerWidget {
                       ),
                     ),
 
-                    // Save Button - Minimal
+                    // Save Button - Minimal, with instant optimistic toggle
                     IconButton(
                       icon: Icon(
                         showSaved ? Icons.bookmark : Icons.bookmark_border,
                         color: showSaved ? textColor : Colors.grey.shade400,
                         size: 22,
                       ),
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(),
+                      padding: const EdgeInsets.all(6),
+                      constraints: const BoxConstraints(
+                        minWidth: 36,
+                        minHeight: 36,
+                      ),
+                      visualDensity: VisualDensity.compact,
                       onPressed: () async {
-                        if (candidateState.value == null) return;
+                        if (candidateUid == null || candidateUid.isEmpty) return;
 
                         final repo = ref.read(candidateRepositoryProvider);
-                        final uid = candidateState.value!.uid;
+                        final messenger = ScaffoldMessenger.of(context);
 
                         try {
-                          if (showSaved) {
-                            await repo.removeSavedJob(uid, job.jobId);
-                          } else {
-                            await repo.addSavedJob(uid, job.jobId);
-                          }
-                          // ref.invalidate(candidateControllerProvider); // Stream handles update
+                          await ref
+                              .read(optimisticSavedJobsProvider.notifier)
+                              .toggle(
+                                repository: repo,
+                                uid: candidateUid,
+                                jobId: job.jobId,
+                                currentSaved: showSaved,
+                              );
                         } catch (e) {
-                          ScaffoldMessenger.of(
-                            context,
-                          ).showSnackBar(SnackBar(content: Text('Error: $e')));
+                          messenger.showSnackBar(
+                            SnackBar(content: Text('Error: $e')),
+                          );
                         }
                       },
                     ),

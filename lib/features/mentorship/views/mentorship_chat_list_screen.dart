@@ -132,12 +132,17 @@ class MentorshipChatListScreen extends ConsumerWidget {
                               ),
                             const SizedBox(height: 4),
                             Text(
-                              thread.lastMessage.isNotEmpty
-                                  ? thread.lastMessage
-                                  : 'Conversation started • Say hello!',
+                              thread.hasAnyBlock
+                                  ? 'Blocked conversation'
+                                  : thread.lastMessage.isNotEmpty
+                                      ? thread.lastMessage
+                                      : 'Conversation started • Say hello!',
                               style: TextStyle(
-                                color: subColor,
+                                color: thread.hasAnyBlock ? Colors.red : subColor,
                                 fontSize: 13,
+                                fontStyle: thread.hasAnyBlock
+                                    ? FontStyle.italic
+                                    : FontStyle.normal,
                                 fontWeight: thread.unreadCountCandidate > 0
                                     ? FontWeight.w700
                                     : FontWeight.w400,

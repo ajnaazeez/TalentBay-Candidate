@@ -151,13 +151,13 @@ class _InvitationCardState extends ConsumerState<_InvitationCard> {
                         onPressed: () async {
                           setState(() => _isLoading = true);
                           try {
-                            await jobRepo.declineInvitation(
+                            await jobRepo.rejectInvitation(
                               widget.invite.applicationId,
                             );
                             if (mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
                                 const SnackBar(
-                                  content: Text('Invitation declined'),
+                                  content: Text('Invitation rejected'),
                                 ),
                               );
                             }
@@ -179,7 +179,7 @@ class _InvitationCardState extends ConsumerState<_InvitationCard> {
                             borderRadius: BorderRadius.zero,
                           ),
                         ),
-                        child: const Text('DECLINE'),
+                        child: const Text('REJECT'),
                       ),
                     ),
                     const SizedBox(width: 16),

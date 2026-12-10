@@ -176,38 +176,6 @@ class _ExploreTabState extends ConsumerState<ExploreTab> {
                         ],
                       ),
                       const SizedBox(height: 20),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          border: Border.all(
-                            color: AppColors.primaryBrand.withOpacity(0.3),
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(
-                              Icons.auto_awesome,
-                              color: AppColors.primaryBrand,
-                              size: 14,
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              'AI-POWERED ASSESSMENTS ACTIVE',
-                              style: TextStyle(
-                                color: isDark
-                                    ? Colors.white.withOpacity(0.9)
-                                    : Colors.black87,
-                                fontSize: 9,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 1.5,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 12),
                       SizedBox(
                         width: double.infinity,
                         child: OutlinedButton.icon(

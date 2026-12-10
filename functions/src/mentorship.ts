@@ -53,6 +53,14 @@ export function buildMentorChatId(requestId: string): string {
   return `mchat_${requestId.trim()}`;
 }
 
+export function isMentorPairBlocked(
+  chatData: Record<string, unknown> | undefined | null
+): boolean {
+  if (!chatData) return false;
+  if (chatData.isBlocked === true) return true;
+  return Array.isArray(chatData.blockedBy) && chatData.blockedBy.length > 0;
+}
+
 function toIsoStringOrNull(val: unknown): string | null {
   if (!val) return null;
   if (typeof val === "string") {
@@ -465,17 +473,28 @@ export const submitMentorshipRequest = onCall({ region: "us-central1" }, async (
 
   const requestId = buildMentorRequestId(mentorId, candidateId);
   const requestRef = db.collection(MENTORSHIP_COLLECTIONS.MENTOR_REQUESTS).doc(requestId);
+  const chatRef = db
+    .collection(MENTORSHIP_COLLECTIONS.MENTOR_CHATS)
+    .doc(buildMentorChatId(requestId));
   const mentorRef = db.collection(MENTORSHIP_COLLECTIONS.MENTORS).doc(mentorId);
   const mentorPrivateRef = mentorRef.collection("private").doc("account");
   const candidateRef = db.collection(MENTORSHIP_COLLECTIONS.CANDIDATES).doc(candidateId);
 
   await db.runTransaction(async (tx) => {
-    const [existingReqSnap, mentorSnap, mentorPrivateSnap, candidateSnap] = await Promise.all([
+    const [existingReqSnap, existingChatSnap, mentorSnap, mentorPrivateSnap, candidateSnap] = await Promise.all([
       tx.get(requestRef),
+      tx.get(chatRef),
       tx.get(mentorRef),
       tx.get(mentorPrivateRef),
       tx.get(candidateRef),
     ]);
+
+    if (isMentorPairBlocked(existingChatSnap.exists ? existingChatSnap.data() : null)) {
+      throw new HttpsError(
+        "permission-denied",
+        "Mentorship requests are unavailable because this conversation is blocked."
+      );
+    }
 
     validateRequestInitiation({
       actorUid,
@@ -549,7 +568,8 @@ export const respondMentorshipRequest = onCall({ region: "us-central1" }, async 
 
   const actorUid = request.auth.uid;
   const requestId = String(request.data?.requestId || "").trim();
-  const nextStatus = String(request.data?.status || "").trim() as MentorshipRequestStatus;
+  const rawStatus = String(request.data?.status || "").trim().toLowerCase();
+  const nextStatus = (rawStatus === "rejected" ? "declined" : rawStatus) as MentorshipRequestStatus;
 
   if (!requestId || !["accepted", "declined", "cancelled"].includes(nextStatus)) {
     throw new HttpsError("invalid-argument", "Valid requestId and status are required.");
@@ -585,6 +605,13 @@ export const respondMentorshipRequest = onCall({ region: "us-central1" }, async 
         tx.get(mentorRef),
         tx.get(candidateRef),
       ]);
+
+      if (isMentorPairBlocked(existingChatSnap.exists ? existingChatSnap.data() : null)) {
+        throw new HttpsError(
+          "permission-denied",
+          "Cannot accept mentorship request while this conversation is blocked."
+        );
+      }
 
       if (!isMentorSubscriptionActive(mentorPrivateSnap.data())) {
         throw new HttpsError(

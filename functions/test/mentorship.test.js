@@ -6,6 +6,7 @@ const path = require("node:path");
 const {
   buildMentorRequestId,
   buildMentorChatId,
+  isMentorPairBlocked,
   isMentorSubscriptionActive,
   sanitizePublicMentorProfile,
   buildSafeCandidateDisplayName,
@@ -349,6 +350,20 @@ describe("Mentorship Backend Logic & Security Unit Tests", () => {
       assert.match(rules, /isInitiatedByCandidate\(data\)/);
       assert.match(rules, /data\.status == 'accepted'/);
       assert.match(rules, /match \/mentor_chats\/\{chatId\}/);
+      assert.match(rules, /isBlockedChatDoc/);
+      assert.match(rules, /isMentorPairBlocked/);
+      assert.match(rules, /isMentorChatBlockedDoc/);
+      assert.match(rules, /'rejected'/);
+    });
+  });
+
+  describe("Mentor Pair Block Detection", () => {
+    test("detects blocked pairs via isBlocked flag or non-empty blockedBy array", () => {
+      assert.equal(isMentorPairBlocked(null), false);
+      assert.equal(isMentorPairBlocked({}), false);
+      assert.equal(isMentorPairBlocked({ isBlocked: false, blockedBy: [] }), false);
+      assert.equal(isMentorPairBlocked({ isBlocked: true, blockedBy: [] }), true);
+      assert.equal(isMentorPairBlocked({ isBlocked: false, blockedBy: ["cand_1"] }), true);
     });
   });
 });

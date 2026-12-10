@@ -173,6 +173,27 @@ service cloud.firestore {
           data.recruiterId == request.auth.uid;
       }
 
+      function isBlockedChatDoc(data) {
+        return ('isBlocked' in data && data.isBlocked == true) ||
+          ('blockedBy' in data && data.blockedBy is list && data.blockedBy.size() > 0);
+      }
+
+      function isValidParticipantBlockUpdate(oldData, newData) {
+        let oldList = ('blockedBy' in oldData && oldData.blockedBy is list) ? oldData.blockedBy : [];
+        let newList = ('blockedBy' in newData && newData.blockedBy is list) ? newData.blockedBy : [];
+        let candidateChangedOther = request.auth.uid != oldData.candidateId &&
+          ((oldData.candidateId in oldList) != (oldData.candidateId in newList));
+        let recruiterChangedOther = request.auth.uid != oldData.recruiterId &&
+          ((oldData.recruiterId in oldList) != (oldData.recruiterId in newList));
+        return ('blockedBy' in newData) &&
+          newData.blockedBy is list &&
+          newData.blockedBy.size() <= 2 &&
+          ('isBlocked' in newData) &&
+          newData.isBlocked == (newList.size() > 0) &&
+          !candidateChangedOther &&
+          !recruiterChangedOther;
+      }
+
       // Read & Delete: only conversation participants
       allow read, delete: if request.auth != null && isChatParticipant(resource.data);
 
@@ -190,7 +211,7 @@ service cloud.firestore {
           request.auth.uid == request.resource.data.candidateId
         );
 
-      // Update: only participants; protected keys cannot be modified
+      // Update: only participants; protected keys cannot be modified; block state only toggles caller's own UID
       allow update: if request.auth != null
         && isChatParticipant(resource.data)
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
@@ -198,7 +219,11 @@ service cloud.firestore {
           'recruiterId',
           'participantIds',
           'jobId'
-        ]);
+        ])
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['blockedBy', 'isBlocked', 'blockedAt']) ||
+          isValidParticipantBlockUpdate(resource.data, request.resource.data)
+        );
 
       /* ================= Messages Subcollection ================= */
       match /messages/{messageId} {
@@ -214,8 +239,9 @@ service cloud.firestore {
           parentChatData().recruiterId == request.auth.uid
         );
 
-        // Create: senderId must strictly equal request.auth.uid (no spoofing)
+        // Create: senderId must strictly equal request.auth.uid and chat must not be blocked
         allow create: if request.auth != null
+          && !isBlockedChatDoc(parentChatData())
           && request.resource.data.senderId == request.auth.uid
           && (
             request.auth.uid in parentChatData().participantIds ||
@@ -405,6 +431,15 @@ service cloud.firestore {
         return 'initiatedBy' in data && data.initiatedBy == 'candidate';
       }
 
+      function isMentorPairBlocked(mentorId, candidateId) {
+        let chatId = 'mchat_req_m:' + mentorId + ':c:' + candidateId;
+        let chatPath = /databases/$(database)/documents/mentor_chats/$(chatId);
+        return exists(chatPath) && (
+          ('isBlocked' in get(chatPath).data && get(chatPath).data.isBlocked == true) ||
+          ('blockedBy' in get(chatPath).data && get(chatPath).data.blockedBy is list && get(chatPath).data.blockedBy.size() > 0)
+        );
+      }
+
       allow read: if request.auth != null && (
         request.auth.uid == resource.data.mentorId ||
         request.auth.uid == resource.data.candidateId
@@ -416,6 +451,7 @@ service cloud.firestore {
         && request.resource.data.mentorId != request.resource.data.candidateId
         && request.resource.data.requestId == requestId
         && request.resource.data.status == 'pending'
+        && !isMentorPairBlocked(request.resource.data.mentorId, request.resource.data.candidateId)
         && request.resource.data.message is string && request.resource.data.message.size() <= 1000
         && (
           (
@@ -438,10 +474,11 @@ service cloud.firestore {
         && request.resource.data.candidateId == resource.data.candidateId
         && (!('requestId' in resource.data) || request.resource.data.requestId == resource.data.requestId)
         && (
-          // Recipient accepts or declines a pending request
+          // Recipient accepts or declines/rejects a pending request
           (
             resource.data.status == 'pending' &&
-            request.resource.data.status in ['accepted', 'declined'] &&
+            request.resource.data.status in ['accepted', 'declined', 'rejected'] &&
+            (request.resource.data.status != 'accepted' || !isMentorPairBlocked(resource.data.mentorId, resource.data.candidateId)) &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               'status', 'sharedEmail', 'sharedPhone', 'respondedAt', 'updatedAt'
             ]) &&
@@ -463,10 +500,11 @@ service cloud.firestore {
               (!isInitiatedByCandidate(resource.data) && request.auth.uid == resource.data.mentorId)
             )
           ) ||
-          // Re-send after declined or cancelled
+          // Re-send after declined, rejected, or cancelled (only when not blocked)
           (
-            resource.data.status in ['declined', 'cancelled'] &&
+            resource.data.status in ['declined', 'rejected', 'cancelled'] &&
             request.resource.data.status == 'pending' &&
+            !isMentorPairBlocked(resource.data.mentorId, resource.data.candidateId) &&
             (!('message' in request.resource.data) || (request.resource.data.message is string && request.resource.data.message.size() <= 1000)) &&
             (
               (request.auth.uid == resource.data.candidateId &&
@@ -489,6 +527,27 @@ service cloud.firestore {
       function isMentorChatParticipant() {
         return request.auth.uid == resource.data.mentorId ||
                request.auth.uid == resource.data.candidateId;
+      }
+
+      function isMentorChatBlockedDoc(data) {
+        return ('isBlocked' in data && data.isBlocked == true) ||
+          ('blockedBy' in data && data.blockedBy is list && data.blockedBy.size() > 0);
+      }
+
+      function isValidMentorBlockUpdate(oldData, newData) {
+        let oldList = ('blockedBy' in oldData && oldData.blockedBy is list) ? oldData.blockedBy : [];
+        let newList = ('blockedBy' in newData && newData.blockedBy is list) ? newData.blockedBy : [];
+        let mentorChangedOther = request.auth.uid != oldData.mentorId &&
+          ((oldData.mentorId in oldList) != (oldData.mentorId in newList));
+        let candidateChangedOther = request.auth.uid != oldData.candidateId &&
+          ((oldData.candidateId in oldList) != (oldData.candidateId in newList));
+        return ('blockedBy' in newData) &&
+          newData.blockedBy is list &&
+          newData.blockedBy.size() <= 2 &&
+          ('isBlocked' in newData) &&
+          newData.isBlocked == (newList.size() > 0) &&
+          !mentorChangedOther &&
+          !candidateChangedOther;
       }
 
       allow read: if request.auth != null && isMentorChatParticipant();
@@ -525,7 +584,11 @@ service cloud.firestore {
            request.resource.data.unreadCountMentor == 0) ||
           (request.auth.uid == resource.data.candidateId &&
            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['unreadCountCandidate', 'updatedAt']) &&
-           request.resource.data.unreadCountCandidate == 0)
+           request.resource.data.unreadCountCandidate == 0) ||
+          (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['blockedBy', 'isBlocked', 'blockedAt', 'updatedAt']) &&
+            isValidMentorBlockUpdate(resource.data, request.resource.data)
+          )
         );
 
       allow delete: if false;
@@ -537,6 +600,7 @@ service cloud.firestore {
         );
 
         allow create: if request.auth != null
+          && !isMentorChatBlockedDoc(get(/databases/$(database)/documents/mentor_chats/$(chatId)).data)
           && request.resource.data.keys().hasOnly([
             'messageId', 'chatId', 'senderId', 'senderRole', 'content', 'timestamp', 'isRead', 'isEdited'
           ])

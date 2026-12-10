@@ -39,11 +39,14 @@ class CareerReadinessScreen extends ConsumerStatefulWidget {
 
   @visibleForTesting
   final JobModel? initialTargetJob;
+  @visibleForTesting
+  final Map<String, dynamic>? initialAiGuidance;
 
   const CareerReadinessScreen({
     super.key,
     this.jobId,
     this.initialTargetJob,
+    this.initialAiGuidance,
   });
 
   @override
@@ -79,6 +82,10 @@ class _CareerReadinessScreenState
   void initState() {
     super.initState();
     _targetJob = widget.initialTargetJob;
+    if (widget.initialAiGuidance != null) {
+      _aiGuidance = widget.initialAiGuidance;
+      _expandSkillsFromGuidance(widget.initialAiGuidance!, const {});
+    }
     if (_targetJob == null && widget.jobId != null && widget.jobId!.isNotEmpty) {
       _loadJobDetails(widget.jobId!);
     }
@@ -586,12 +593,14 @@ class _CareerReadinessScreenState
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'Select Skill to Assess',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: textColor,
+                  Expanded(
+                    child: Text(
+                      'Select Skill to Assess',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: textColor,
+                      ),
                     ),
                   ),
                   IconButton(
@@ -1791,27 +1800,37 @@ class _CareerReadinessScreenState
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            Icon(
-                              Icons.map_outlined,
-                              size: 18,
-                              color: AppColors.primaryBrand,
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              skillName.toUpperCase(),
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w900,
-                                color: textColor,
-                                letterSpacing: 0.5,
+                        Expanded(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(top: 1),
+                                child: Icon(
+                                  Icons.map_outlined,
+                                  size: 18,
+                                  color: AppColors.primaryBrand,
+                                ),
                               ),
-                            ),
-                          ],
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  skillName.toUpperCase(),
+                                  softWrap: true,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w900,
+                                    color: textColor,
+                                    letterSpacing: 0.5,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
+                        const SizedBox(width: 8),
                         Container(
                           padding: const EdgeInsets.symmetric(
                               horizontal: 8, vertical: 2),
@@ -1901,6 +1920,7 @@ class _CareerReadinessScreenState
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
                 width: 26,
@@ -1924,6 +1944,7 @@ class _CareerReadinessScreenState
               Expanded(
                 child: Text(
                   'STEP ${step.stepNumber} — ${step.title.toUpperCase()}',
+                  softWrap: true,
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w800,
@@ -1932,7 +1953,11 @@ class _CareerReadinessScreenState
                   ),
                 ),
               ),
-              Icon(stepIcon, size: 16, color: subTextColor),
+              const SizedBox(width: 8),
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(stepIcon, size: 16, color: subTextColor),
+              ),
             ],
           ),
           if (step.description.isNotEmpty) ...[

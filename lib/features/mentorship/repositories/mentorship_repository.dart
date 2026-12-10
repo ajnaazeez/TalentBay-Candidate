@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import '../models/mentorship_models.dart';
 
 abstract class MentorshipRepositoryBase {
@@ -32,12 +34,35 @@ abstract class MentorshipRepositoryBase {
 
   Future<MentorChatThreadModel?> getChatById(String chatId);
 
+  Stream<MentorChatThreadModel?> watchChatById(String chatId);
+
   Stream<List<MentorChatMessageModel>> watchMessages(String chatId);
 
   Future<void> sendMessage({
     required String chatId,
     required String senderId,
     required String content,
+  });
+
+  Future<void> blockUser({
+    required String chatId,
+    required String userId,
+  });
+
+  Future<void> unblockUser({
+    required String chatId,
+    required String userId,
+  });
+
+  Future<void> deleteMessage({
+    required String chatId,
+    required String messageId,
+  });
+
+  Future<void> editMessage({
+    required String chatId,
+    required String messageId,
+    required String newContent,
   });
 
   Future<void> markChatRead(String chatId);
@@ -178,6 +203,80 @@ class MentorshipRepository implements MentorshipRepositoryBase {
   }
 
   @override
+  Stream<MentorChatThreadModel?> watchChatById(String chatId) {
+    final trimmed = chatId.trim();
+    if (trimmed.isEmpty) return Stream.value(null);
+    return _firestore.collection('mentor_chats').doc(trimmed).snapshots().map((doc) {
+      if (!doc.exists || doc.data() == null) return null;
+      return MentorChatThreadModel.fromMap(doc.data()!, docId: doc.id);
+    });
+  }
+
+  String _resolveActorUid(String fallbackUid) {
+    if (Firebase.apps.isNotEmpty) {
+      final authUid = FirebaseAuth.instance.currentUser?.uid.trim() ?? '';
+      if (authUid.isNotEmpty) return authUid;
+    }
+    return fallbackUid.trim();
+  }
+
+  @override
+  Future<void> blockUser({
+    required String chatId,
+    required String userId,
+  }) async {
+    final trimmedUid = _resolveActorUid(userId);
+    if (chatId.trim().isEmpty || trimmedUid.isEmpty) return;
+    final chatRef = _firestore.collection('mentor_chats').doc(chatId.trim());
+    await _firestore.runTransaction((tx) async {
+      final snap = await tx.get(chatRef);
+      if (!snap.exists) return;
+      final data = snap.data() ?? {};
+      final existing = (data['blockedBy'] is List)
+          ? (data['blockedBy'] as List)
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList()
+          : <String>[];
+      if (!existing.contains(trimmedUid)) {
+        existing.add(trimmedUid);
+      }
+      tx.update(chatRef, {
+        'blockedBy': existing,
+        'isBlocked': existing.isNotEmpty,
+        'blockedAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
+  @override
+  Future<void> unblockUser({
+    required String chatId,
+    required String userId,
+  }) async {
+    final trimmedUid = _resolveActorUid(userId);
+    if (chatId.trim().isEmpty || trimmedUid.isEmpty) return;
+    final chatRef = _firestore.collection('mentor_chats').doc(chatId.trim());
+    await _firestore.runTransaction((tx) async {
+      final snap = await tx.get(chatRef);
+      if (!snap.exists) return;
+      final data = snap.data() ?? {};
+      final existing = (data['blockedBy'] is List)
+          ? (data['blockedBy'] as List)
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty && e != trimmedUid)
+              .toList()
+          : <String>[];
+      tx.update(chatRef, {
+        'blockedBy': existing,
+        'isBlocked': existing.isNotEmpty,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
+  @override
   Stream<List<MentorChatMessageModel>> watchMessages(String chatId) {
     return _firestore
         .collection('mentor_chats')
@@ -201,6 +300,16 @@ class MentorshipRepository implements MentorshipRepositoryBase {
     final trimmed = content.trim();
     if (trimmed.isEmpty) return;
 
+    final chatSnap = await _firestore.collection('mentor_chats').doc(chatId).get();
+    if (chatSnap.exists && chatSnap.data() != null) {
+      final thread = MentorChatThreadModel.fromMap(chatSnap.data()!, docId: chatSnap.id);
+      if (thread.hasAnyBlock) {
+        throw Exception(
+          'Messaging is disabled because this conversation is blocked.',
+        );
+      }
+    }
+
     final messagesRef = _firestore
         .collection('mentor_chats')
         .doc(chatId)
@@ -215,6 +324,44 @@ class MentorshipRepository implements MentorshipRepositoryBase {
       'timestamp': FieldValue.serverTimestamp(),
       'isRead': false,
       'isEdited': false,
+    });
+  }
+
+  @override
+  Future<void> editMessage({
+    required String chatId,
+    required String messageId,
+    required String newContent,
+  }) async {
+    final trimmed = newContent.trim();
+    if (trimmed.isEmpty) return;
+
+    await _firestore
+        .collection('mentor_chats')
+        .doc(chatId)
+        .collection('messages')
+        .doc(messageId)
+        .update({
+      'content': trimmed,
+      'isEdited': true,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  @override
+  Future<void> deleteMessage({
+    required String chatId,
+    required String messageId,
+  }) async {
+    await _firestore
+        .collection('mentor_chats')
+        .doc(chatId)
+        .collection('messages')
+        .doc(messageId)
+        .update({
+      'content': kDeletedMentorMessageMarker,
+      'isEdited': true,
+      'updatedAt': FieldValue.serverTimestamp(),
     });
   }
 

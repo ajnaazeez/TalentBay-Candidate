@@ -84,12 +84,90 @@ class ChatRepository {
     return docRef.id;
   }
 
+  /// Stream chat metadata (including block state)
+  Stream<ChatModel?> watchChat(String chatId) {
+    return _firestore
+        .collection('chats')
+        .doc(chatId)
+        .snapshots()
+        .map((doc) {
+          if (!doc.exists || doc.data() == null) return null;
+          return ChatModel.fromMap(doc.data()!, doc.id);
+        });
+  }
+
+  /// Block a chat participant
+  Future<void> blockUser({
+    required String chatId,
+    required String userId,
+  }) async {
+    final trimmedUid = userId.trim();
+    if (trimmedUid.isEmpty) return;
+
+    final chatRef = _firestore.collection('chats').doc(chatId);
+    await _firestore.runTransaction((tx) async {
+      final snap = await tx.get(chatRef);
+      if (!snap.exists) return;
+      final data = snap.data() ?? {};
+      final existing = (data['blockedBy'] is List)
+          ? (data['blockedBy'] as List)
+                .map((e) => e.toString().trim())
+                .where((e) => e.isNotEmpty)
+                .toList()
+          : <String>[];
+      if (!existing.contains(trimmedUid)) {
+        existing.add(trimmedUid);
+      }
+      tx.update(chatRef, {
+        'blockedBy': existing,
+        'isBlocked': existing.isNotEmpty,
+        'blockedAt': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
+  /// Unblock a chat participant (removes caller's own UID from blockedBy)
+  Future<void> unblockUser({
+    required String chatId,
+    required String userId,
+  }) async {
+    final trimmedUid = userId.trim();
+    if (trimmedUid.isEmpty) return;
+
+    final chatRef = _firestore.collection('chats').doc(chatId);
+    await _firestore.runTransaction((tx) async {
+      final snap = await tx.get(chatRef);
+      if (!snap.exists) return;
+      final data = snap.data() ?? {};
+      final existing = (data['blockedBy'] is List)
+          ? (data['blockedBy'] as List)
+                .map((e) => e.toString().trim())
+                .where((e) => e.isNotEmpty && e != trimmedUid)
+                .toList()
+          : <String>[];
+      tx.update(chatRef, {
+        'blockedBy': existing,
+        'isBlocked': existing.isNotEmpty,
+      });
+    });
+  }
+
   /// Send a message
   Future<void> sendMessage({
     required String chatId,
     required String senderId,
     required String content,
   }) async {
+    final chatSnap = await _firestore.collection('chats').doc(chatId).get();
+    if (chatSnap.exists && chatSnap.data() != null) {
+      final chat = ChatModel.fromMap(chatSnap.data()!, chatSnap.id);
+      if (chat.hasAnyBlock) {
+        throw Exception(
+          'Messaging is disabled because this conversation is blocked.',
+        );
+      }
+    }
+
     // Encrypt content
     final encryptedContent = EncryptionHelper.encryptMessage(content);
 
@@ -105,11 +183,15 @@ class ChatRepository {
           'isRead': false,
         });
 
-    // Update last message in chat document
-    await _firestore.collection('chats').doc(chatId).update({
-      'lastMessage': encryptedContent, // Also store encrypted here
-      'lastMessageTime': FieldValue.serverTimestamp(),
-    });
+    // Update last message in chat document (non-fatal if metadata update lags)
+    try {
+      await _firestore.collection('chats').doc(chatId).update({
+        'lastMessage': encryptedContent, // Also store encrypted here
+        'lastMessageTime': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {
+      // Message was already written to subcollection
+    }
   }
 
   /// Edit a message
@@ -153,22 +235,47 @@ class ChatRepository {
     }
   }
 
-  /// Delete a message
+  static const String deletedMessageText = 'This message was deleted';
+
+  /// Delete a message for everyone (WhatsApp-style tombstone)
   Future<void> deleteMessage({
     required String chatId,
     required String messageId,
+    String? deletedBy,
   }) async {
+    final encryptedPlaceholder = EncryptionHelper.encryptMessage(
+      deletedMessageText,
+    );
+
     await _firestore
         .collection('chats')
         .doc(chatId)
         .collection('messages')
         .doc(messageId)
-        .delete();
+        .update({
+          'content': encryptedPlaceholder,
+          'isDeleted': true,
+          'deletedForEveryone': true,
+          'deletedAt': FieldValue.serverTimestamp(),
+          if (deletedBy != null && deletedBy.isNotEmpty) 'deletedBy': deletedBy,
+        });
 
-    // Optional: Update lastMessage if the deleted message was the last one.
-    // This is complex because we'd need to find the *new* last message.
-    // For now, we will skip updating the lastMessage preview for deletions
-    // to avoid performance impact, or set it to "Message deleted" if we were sure.
+    try {
+      final latestSnap = await _firestore
+          .collection('chats')
+          .doc(chatId)
+          .collection('messages')
+          .orderBy('timestamp', descending: true)
+          .limit(1)
+          .get();
+      if (latestSnap.docs.isNotEmpty && latestSnap.docs.first.id == messageId) {
+        await _firestore.collection('chats').doc(chatId).update({
+          'lastMessage': encryptedPlaceholder,
+        });
+      }
+    } catch (_) {
+      // Non-fatal if preview sync is skipped
+    }
   }
 
   /// Stream messages for a chat
@@ -184,7 +291,11 @@ class ChatRepository {
             data['id'] = doc.id;
             return MessageModel.fromMap(data);
           }).toList();
-          msgs.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+          msgs.sort((a, b) {
+            final cmp = b.timestamp.compareTo(a.timestamp);
+            if (cmp != 0) return cmp;
+            return b.id.compareTo(a.id);
+          });
           return msgs;
         });
   }

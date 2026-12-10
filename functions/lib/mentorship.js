@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.onMentorRequestWritten = exports.respondMentorshipRequest = exports.submitMentorshipRequest = exports.updateCandidateMentorshipProfile = exports.getAvailableMentors = exports.MENTORSHIP_COLLECTIONS = void 0;
 exports.buildMentorRequestId = buildMentorRequestId;
 exports.buildMentorChatId = buildMentorChatId;
+exports.isMentorPairBlocked = isMentorPairBlocked;
 exports.isMentorSubscriptionActive = isMentorSubscriptionActive;
 exports.sanitizePublicMentorProfile = sanitizePublicMentorProfile;
 exports.buildSafeCandidateDisplayName = buildSafeCandidateDisplayName;
@@ -29,6 +30,13 @@ function buildMentorRequestId(mentorId, candidateId) {
 }
 function buildMentorChatId(requestId) {
     return `mchat_${requestId.trim()}`;
+}
+function isMentorPairBlocked(chatData) {
+    if (!chatData)
+        return false;
+    if (chatData.isBlocked === true)
+        return true;
+    return Array.isArray(chatData.blockedBy) && chatData.blockedBy.length > 0;
 }
 function toIsoStringOrNull(val) {
     if (!val)
@@ -343,16 +351,23 @@ exports.submitMentorshipRequest = (0, https_1.onCall)({ region: "us-central1" },
     }
     const requestId = buildMentorRequestId(mentorId, candidateId);
     const requestRef = db.collection(exports.MENTORSHIP_COLLECTIONS.MENTOR_REQUESTS).doc(requestId);
+    const chatRef = db
+        .collection(exports.MENTORSHIP_COLLECTIONS.MENTOR_CHATS)
+        .doc(buildMentorChatId(requestId));
     const mentorRef = db.collection(exports.MENTORSHIP_COLLECTIONS.MENTORS).doc(mentorId);
     const mentorPrivateRef = mentorRef.collection("private").doc("account");
     const candidateRef = db.collection(exports.MENTORSHIP_COLLECTIONS.CANDIDATES).doc(candidateId);
     await db.runTransaction(async (tx) => {
-        const [existingReqSnap, mentorSnap, mentorPrivateSnap, candidateSnap] = await Promise.all([
+        const [existingReqSnap, existingChatSnap, mentorSnap, mentorPrivateSnap, candidateSnap] = await Promise.all([
             tx.get(requestRef),
+            tx.get(chatRef),
             tx.get(mentorRef),
             tx.get(mentorPrivateRef),
             tx.get(candidateRef),
         ]);
+        if (isMentorPairBlocked(existingChatSnap.exists ? existingChatSnap.data() : null)) {
+            throw new https_1.HttpsError("permission-denied", "Mentorship requests are unavailable because this conversation is blocked.");
+        }
         validateRequestInitiation({
             actorUid,
             mentorId,
@@ -413,7 +428,8 @@ exports.respondMentorshipRequest = (0, https_1.onCall)({ region: "us-central1" }
     }
     const actorUid = request.auth.uid;
     const requestId = String(((_a = request.data) === null || _a === void 0 ? void 0 : _a.requestId) || "").trim();
-    const nextStatus = String(((_b = request.data) === null || _b === void 0 ? void 0 : _b.status) || "").trim();
+    const rawStatus = String(((_b = request.data) === null || _b === void 0 ? void 0 : _b.status) || "").trim().toLowerCase();
+    const nextStatus = (rawStatus === "rejected" ? "declined" : rawStatus);
     if (!requestId || !["accepted", "declined", "cancelled"].includes(nextStatus)) {
         throw new https_1.HttpsError("invalid-argument", "Valid requestId and status are required.");
     }
@@ -442,6 +458,9 @@ exports.respondMentorshipRequest = (0, https_1.onCall)({ region: "us-central1" }
                 tx.get(mentorRef),
                 tx.get(candidateRef),
             ]);
+            if (isMentorPairBlocked(existingChatSnap.exists ? existingChatSnap.data() : null)) {
+                throw new https_1.HttpsError("permission-denied", "Cannot accept mentorship request while this conversation is blocked.");
+            }
             if (!isMentorSubscriptionActive(mentorPrivateSnap.data())) {
                 throw new https_1.HttpsError("failed-precondition", "Mentor subscription must be active to accept mentorship requests.");
             }

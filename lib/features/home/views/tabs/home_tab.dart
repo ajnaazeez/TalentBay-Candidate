@@ -762,10 +762,19 @@ class _HomeTabState extends ConsumerState<HomeTab>
         const SizedBox(width: 12),
         // Saved
         Expanded(
-          child: _buildMinimalStatCard(
-            title: 'SAVED',
-            count: (candidateState.value?.savedJobIds.length ?? 0).toString(),
-            index: 1,
+          child: Builder(
+            builder: (context) {
+              final overrides = ref.watch(optimisticSavedJobsProvider);
+              final effectiveSaved = resolveEffectiveSavedJobIds(
+                candidateState.value?.savedJobIds ?? const [],
+                overrides,
+              );
+              return _buildMinimalStatCard(
+                title: 'SAVED',
+                count: effectiveSaved.length.toString(),
+                index: 1,
+              );
+            },
           ),
         ),
         const SizedBox(width: 12),

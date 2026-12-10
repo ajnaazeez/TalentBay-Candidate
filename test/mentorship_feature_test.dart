@@ -152,6 +152,23 @@ class _FakeMentorshipRepository implements MentorshipRepositoryBase {
   }
 
   @override
+  Stream<MentorChatThreadModel?> watchChatById(String chatId) async* {
+    yield await getChatById(chatId);
+  }
+
+  @override
+  Future<void> blockUser({
+    required String chatId,
+    required String userId,
+  }) async {}
+
+  @override
+  Future<void> unblockUser({
+    required String chatId,
+    required String userId,
+  }) async {}
+
+  @override
   Stream<List<MentorChatMessageModel>> watchMessages(String chatId) async* {
     yield messagesByChat[chatId] ?? const [];
     yield* _msgsCtrl.stream;
@@ -178,6 +195,38 @@ class _FakeMentorshipRepository implements MentorshipRepositoryBase {
     messagesByChat[chatId] = existing;
     _msgsCtrl.add(existing);
   }
+
+  @override
+  Future<void> deleteMessage({
+    required String chatId,
+    required String messageId,
+  }) async {
+    final existing = List<MentorChatMessageModel>.from(messagesByChat[chatId] ?? []);
+    for (var i = 0; i < existing.length; i++) {
+      if (existing[i].messageId == messageId) {
+        existing[i] = MentorChatMessageModel(
+          messageId: existing[i].messageId,
+          chatId: existing[i].chatId,
+          senderId: existing[i].senderId,
+          senderRole: existing[i].senderRole,
+          content: kDeletedMentorMessageMarker,
+          timestamp: existing[i].timestamp,
+          isRead: existing[i].isRead,
+          isEdited: true,
+          isDeleted: true,
+        );
+      }
+    }
+    messagesByChat[chatId] = existing;
+    _msgsCtrl.add(existing);
+  }
+
+  @override
+  Future<void> editMessage({
+    required String chatId,
+    required String messageId,
+    required String newContent,
+  }) async {}
 
   @override
   Future<void> markChatRead(String chatId) async {
