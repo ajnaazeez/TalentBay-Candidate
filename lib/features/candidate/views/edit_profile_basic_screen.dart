@@ -331,6 +331,8 @@ class _EditProfileBasicScreenState
   }
 
   bool _isVerifyingOtp = false;
+  bool _isSaving = false;
+  int? _otpResendToken;
 
   void _showMessage(String message, {bool isError = false}) {
     if (!mounted) return;
@@ -343,6 +345,7 @@ class _EditProfileBasicScreenState
   }
 
   Future<void> _save() async {
+    if (_isSaving) return;
     if (_formKey.currentState!.validate()) {
       final currentCandidate = ref.read(candidateControllerProvider).value;
       if (currentCandidate == null) {
@@ -381,7 +384,12 @@ class _EditProfileBasicScreenState
         await _handlePhoneUpdate(normalizedInputPhone);
       } else {
         // No change in phone number, update profile
-        await _updateProfile(existingCandidatePhone);
+        setState(() => _isSaving = true);
+        try {
+          await _updateProfile(existingCandidatePhone);
+        } finally {
+          if (mounted) setState(() => _isSaving = false);
+        }
       }
     } else {
       final rawPhone = _phoneController.text.trim();
@@ -439,16 +447,35 @@ class _EditProfileBasicScreenState
     );
 
     final authController = ref.read(authControllerProvider.notifier);
+    if (mounted) {
+      setState(() => _isSaving = true);
+    }
 
     // Send OTP using callback
     await authController.sendUpdatePhoneOtpWithCallback(
       context: context,
       phoneNumber: formattedPhoneNumber,
       correlationId: corrId,
+      forceResendingToken: _otpResendToken,
       onCodeSent: (verificationId) {
         if (mounted) {
+          setState(() => _isSaving = false);
           _showOtpDialog(verificationId, formattedPhoneNumber,
               correlationId: corrId);
+        }
+      },
+      onCodeSentWithToken: (verificationId, resendToken) {
+        _otpResendToken = resendToken;
+        if (mounted) {
+          setState(() => _isSaving = false);
+          _showOtpDialog(verificationId, formattedPhoneNumber,
+              correlationId: corrId);
+        }
+      },
+      onVerificationFailed: (error, friendlyMessage) {
+        if (mounted) {
+          setState(() => _isSaving = false);
+          _showMessage(friendlyMessage, isError: true);
         }
       },
       onAutoVerified: (credential) async {
@@ -466,6 +493,7 @@ class _EditProfileBasicScreenState
           _showMessage(FirebaseErrorHandler.getMessage(e), isError: true);
         } finally {
           _isVerifyingOtp = false;
+          if (mounted) setState(() => _isSaving = false);
         }
       },
     );
@@ -475,106 +503,197 @@ class _EditProfileBasicScreenState
       {String? correlationId}) {
     final otpController = TextEditingController();
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    var activeVerificationId = verificationId;
+    var isResending = false;
+    String? dialogError;
 
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        backgroundColor: isDark ? AppColors.cardDark : AppColors.cardLight,
-        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
-        title: Text(
-          'Verify Phone Number',
-          style: TextStyle(
-            color: isDark ? AppColors.textMainDark : AppColors.textMainLight,
-          ),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'Enter the OTP sent to $newPhoneNumber',
-              style: TextStyle(
-                color: isDark
-                    ? AppColors.textMainDark
-                    : AppColors.textMainLight,
-              ),
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          backgroundColor: isDark ? AppColors.cardDark : AppColors.cardLight,
+          shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
+          title: Text(
+            'Verify Phone Number',
+            style: TextStyle(
+              color: isDark ? AppColors.textMainDark : AppColors.textMainLight,
             ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: otpController,
-              keyboardType: TextInputType.number,
-              maxLength: 6,
-              style: TextStyle(
-                color: isDark
-                    ? AppColors.textMainDark
-                    : AppColors.textMainLight,
-              ),
-              decoration: InputDecoration(
-                labelText: 'OTP',
-                labelStyle: TextStyle(
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Enter the 6-digit OTP sent to $newPhoneNumber',
+                style: TextStyle(
                   color: isDark
-                      ? AppColors.textSubDark
-                      : AppColors.textSubLight,
+                      ? AppColors.textMainDark
+                      : AppColors.textMainLight,
                 ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.zero,
-                  borderSide: BorderSide(
-                    color: isDark
-                        ? AppColors.borderDark
-                        : AppColors.borderLight,
-                  ),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.zero,
-                  borderSide: BorderSide(
-                    color: isDark
-                        ? AppColors.borderDark
-                        : AppColors.borderLight,
-                  ),
-                ),
-                focusedBorder: const OutlineInputBorder(
-                  borderRadius: BorderRadius.zero,
-                  borderSide: BorderSide(
-                    color: AppColors.primaryBrand,
-                    width: 1,
-                  ),
-                ),
-                counterText: '',
               ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: otpController,
+                keyboardType: TextInputType.number,
+                maxLength: 6,
+                style: TextStyle(
+                  color: isDark
+                      ? AppColors.textMainDark
+                      : AppColors.textMainLight,
+                ),
+                decoration: InputDecoration(
+                  labelText: 'OTP',
+                  labelStyle: TextStyle(
+                    color: isDark
+                        ? AppColors.textSubDark
+                        : AppColors.textSubLight,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.zero,
+                    borderSide: BorderSide(
+                      color: isDark
+                          ? AppColors.borderDark
+                          : AppColors.borderLight,
+                    ),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.zero,
+                    borderSide: BorderSide(
+                      color: isDark
+                          ? AppColors.borderDark
+                          : AppColors.borderLight,
+                    ),
+                  ),
+                  focusedBorder: const OutlineInputBorder(
+                    borderRadius: BorderRadius.zero,
+                    borderSide: BorderSide(
+                      color: AppColors.primaryBrand,
+                      width: 1,
+                    ),
+                  ),
+                  counterText: '',
+                ),
+              ),
+              if (dialogError != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  dialogError!,
+                  style: TextStyle(
+                    color: Colors.red[400],
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: isResending
+                      ? null
+                      : () async {
+                          setDialogState(() {
+                            isResending = true;
+                            dialogError = null;
+                          });
+                          await ref
+                              .read(authControllerProvider.notifier)
+                              .sendUpdatePhoneOtpWithCallback(
+                                context: context,
+                                phoneNumber: newPhoneNumber,
+                                forceResendingToken: _otpResendToken,
+                                correlationId: correlationId,
+                                onCodeSent: (newVId) {
+                                  activeVerificationId = newVId;
+                                  if (dialogContext.mounted) {
+                                    setDialogState(() => isResending = false);
+                                  }
+                                },
+                                onCodeSentWithToken: (newVId, newToken) {
+                                  activeVerificationId = newVId;
+                                  _otpResendToken = newToken;
+                                  if (dialogContext.mounted) {
+                                    setDialogState(() => isResending = false);
+                                  }
+                                },
+                                onVerificationFailed: (error, friendlyMessage) {
+                                  if (dialogContext.mounted) {
+                                    setDialogState(() {
+                                      isResending = false;
+                                      dialogError = friendlyMessage;
+                                    });
+                                  }
+                                },
+                                onAutoVerified: (credential) async {
+                                  if (_isVerifyingOtp) return;
+                                  _isVerifyingOtp = true;
+                                  try {
+                                    final saved = await _saveVerifiedPhone(
+                                      credential,
+                                      newPhoneNumber,
+                                      correlationId: correlationId,
+                                    );
+                                    if (saved && mounted) {
+                                      if (dialogContext.mounted) {
+                                        Navigator.pop(dialogContext);
+                                      }
+                                      _completePhoneNumber = newPhoneNumber;
+                                      await _updateProfile(
+                                        newPhoneNumber,
+                                        phoneJustVerified: true,
+                                      );
+                                    }
+                                  } finally {
+                                    _isVerifyingOtp = false;
+                                  }
+                                },
+                              );
+                        },
+                  child: Text(isResending ? 'Sending...' : 'Resend OTP'),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              style: TextButton.styleFrom(
+                foregroundColor: isDark
+                    ? AppColors.textSubDark
+                    : AppColors.textSubLight,
+              ),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                if (_isVerifyingOtp) return;
+                final smsCode = otpController.text.trim();
+                if (smsCode.length != 6) {
+                  setDialogState(() {
+                    dialogError = 'Enter the 6-digit code sent to your number.';
+                  });
+                  return;
+                }
+                setDialogState(() => dialogError = null);
+                await _verifyOtp(
+                  activeVerificationId,
+                  smsCode,
+                  newPhoneNumber,
+                  correlationId: correlationId,
+                );
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primaryBrand,
+                foregroundColor: Colors.white,
+                shape: const RoundedRectangleBorder(
+                  borderRadius: BorderRadius.zero,
+                ),
+              ),
+              child: const Text('Verify'),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            style: TextButton.styleFrom(
-              foregroundColor: isDark
-                  ? AppColors.textSubDark
-                  : AppColors.textSubLight,
-            ),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              if (_isVerifyingOtp) return;
-              final smsCode = otpController.text.trim();
-              if (smsCode.length == 6) {
-                await _verifyOtp(verificationId, smsCode, newPhoneNumber,
-                    correlationId: correlationId);
-              }
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primaryBrand,
-              foregroundColor: Colors.white,
-              shape: const RoundedRectangleBorder(
-                borderRadius: BorderRadius.zero,
-              ),
-            ),
-            child: const Text('Verify'),
-          ),
-        ],
       ),
-    );
+    ).whenComplete(otpController.dispose);
   }
 
   Future<bool> _saveVerifiedPhone(
@@ -990,6 +1109,13 @@ class _EditProfileBasicScreenState
                           onChanged: (phone) {
                             _completePhoneNumber = phone.completeNumber;
                           },
+                          onCountryChanged: (country) {
+                            final digits =
+                                _phoneController.text.replaceAll(RegExp(r'\D'), '');
+                            if (digits.isNotEmpty) {
+                              _completePhoneNumber = '+${country.dialCode}$digits';
+                            }
+                          },
                         ),
                         const SizedBox(height: 16),
                         _buildDateField(),
@@ -1243,7 +1369,7 @@ class _EditProfileBasicScreenState
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton(
-                        onPressed: _save,
+                        onPressed: _isSaving ? null : _save,
                         style: ElevatedButton.styleFrom(
                           backgroundColor: AppColors.primaryBrand,
                           foregroundColor: Colors.white,
@@ -1253,13 +1379,22 @@ class _EditProfileBasicScreenState
                           ),
                           padding: const EdgeInsets.symmetric(vertical: 16),
                         ),
-                        child: const Text(
-                          'SAVE CHANGES',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 1.0,
-                          ),
-                        ),
+                        child: _isSaving
+                            ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Text(
+                                'SAVE CHANGES',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 1.0,
+                                ),
+                              ),
                       ),
                     ),
                     const SizedBox(height: 32),

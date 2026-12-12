@@ -166,7 +166,11 @@ class _CareerReadinessScreenState
     // - No prior request ID exists
     // - Not an explicit retry of the same in-flight or failed generation
     final currentSignature = '$targetJobId|$scoresSignature';
-    if (forceRefresh || !isRetry || _currentRequestId == null || _lastGenerationSignature != currentSignature) {
+    final canReuseRetryId = isRetry && _aiErrorCode == 'unavailable';
+    if (forceRefresh ||
+        !canReuseRetryId ||
+        _currentRequestId == null ||
+        _lastGenerationSignature != currentSignature) {
       _currentRequestId = _uuid.v4();
       _lastGenerationSignature = currentSignature;
     }
@@ -792,7 +796,7 @@ class _CareerReadinessScreenState
       );
     }
 
-    final repo = ref.watch(assessmentRepositoryProvider);
+    final assessmentsAsync = ref.watch(candidateAssessmentsProvider(uid));
 
     if (_isLoadingJob) {
       return Scaffold(
@@ -831,15 +835,37 @@ class _CareerReadinessScreenState
         scrolledUnderElevation: 0,
         iconTheme: IconThemeData(color: textColor),
       ),
-      body: StreamBuilder<List<AssessmentResult>>(
-        stream: repo.getCandidateAssessments(uid),
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting &&
-              !snapshot.hasData) {
+      body: Builder(
+        builder: (context) {
+          if (assessmentsAsync.isLoading && !assessmentsAsync.hasValue) {
             return const Center(child: CircularProgressIndicator());
           }
+          if (assessmentsAsync.hasError && !assessmentsAsync.hasValue) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24.0),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Could not load your assessment history. Please try again.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: textColor, fontSize: 14),
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: () =>
+                          ref.invalidate(candidateAssessmentsProvider(uid)),
+                      icon: const Icon(Icons.refresh, size: 16),
+                      label: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
 
-          final assessments = snapshot.data ?? [];
+          final assessments = assessmentsAsync.value ?? <AssessmentResult>[];
           final skillScores =
               AssessmentRepository.extractLatestSkillScores(assessments);
           final overallReadiness =
@@ -867,7 +893,14 @@ class _CareerReadinessScreenState
 
           // Auto-trigger AI guidance fetch if guidance is null, not loading, and candidate has premium access
           final hasAccess = candidate?.hasAssessmentAndCareerReadinessAccess ?? false;
-          if (hasAccess && _aiGuidance == null && !_isLoadingAi && _aiError == null && skillScores.isNotEmpty && !_isLoadingJob) {
+          final hasGuidanceInput =
+              skillScores.isNotEmpty || requiredJobSkills.isNotEmpty;
+          if (hasAccess &&
+              _aiGuidance == null &&
+              !_isLoadingAi &&
+              _aiError == null &&
+              hasGuidanceInput &&
+              !_isLoadingJob) {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               _fetchAiGuidance(skillScores);
             });
@@ -996,6 +1029,8 @@ class _CareerReadinessScreenState
                 _buildAiRoadmapSection(
                   context,
                   skillScores: skillScores,
+                  hasAccess: hasAccess,
+                  hasRequiredJobSkills: requiredJobSkills.isNotEmpty,
                   cardColor: cardColor,
                   nestedSurfaceColor: nestedSurfaceColor,
                   borderColor: borderColor,
@@ -1603,6 +1638,8 @@ class _CareerReadinessScreenState
   Widget _buildAiRoadmapSection(
     BuildContext context, {
     required Map<String, double> skillScores,
+    required bool hasAccess,
+    required bool hasRequiredJobSkills,
     required Color cardColor,
     required Color nestedSurfaceColor,
     required Color borderColor,
@@ -1711,6 +1748,38 @@ class _CareerReadinessScreenState
                     icon: const Icon(Icons.refresh, size: 16),
                     label: const Text('Try Again'),
                   ),
+              ],
+            ),
+          ),
+
+        // Empty Assessment State (for entitled users before completing any assessment)
+        if (hasAccess &&
+            skillScores.isEmpty &&
+            !hasRequiredJobSkills &&
+            _aiGuidance == null &&
+            !_isLoadingAi &&
+            _aiError == null)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: cardColor,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: borderColor),
+            ),
+            child: Column(
+              children: [
+                Text(
+                  'Complete at least one skill assessment to generate your personalized AI career roadmap.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12, color: subTextColor),
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.assignment_outlined, size: 16),
+                  label: const Text('Go to Assessments'),
+                ),
               ],
             ),
           ),

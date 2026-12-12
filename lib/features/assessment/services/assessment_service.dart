@@ -110,6 +110,21 @@ class AssessmentService {
     return 'Beginner';
   }
 
+  static Map<String, dynamic> _deepConvertMap(Map raw) {
+    return raw.map((key, value) {
+      if (value is Map) {
+        return MapEntry(key.toString(), _deepConvertMap(value));
+      }
+      if (value is List) {
+        return MapEntry(
+          key.toString(),
+          value.map((item) => item is Map ? _deepConvertMap(item) : item).toList(),
+        );
+      }
+      return MapEntry(key.toString(), value);
+    });
+  }
+
   /// Generate career readiness & skill improvement guidance via Cloud Functions
   static Future<Map<String, dynamic>> getCareerReadinessGuidance({
     required String requestId,
@@ -121,7 +136,7 @@ class AssessmentService {
     try {
       final callable = _functions.httpsCallable(
         'getCareerReadinessGuidance',
-        options: HttpsCallableOptions(timeout: const Duration(seconds: 45)),
+        options: HttpsCallableOptions(timeout: const Duration(seconds: 65)),
       );
       final response = await callable.call({
         'requestId': requestId,
@@ -138,7 +153,7 @@ class AssessmentService {
         throw Exception('Invalid or empty response from AI guidance service.');
       }
 
-      return Map<String, dynamic>.from(data);
+      return _deepConvertMap(data);
     } catch (e) {
       debugPrint('Career Readiness Guidance generation failed: $e');
       rethrow;

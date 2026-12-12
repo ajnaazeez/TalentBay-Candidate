@@ -438,6 +438,7 @@ class AuthRepository {
     required Function(FirebaseAuthException) verificationFailed,
     required Function(String) codeAutoRetrievalTimeout,
     Function(PhoneAuthCredential)? verificationCompleted,
+    int? forceResendingToken,
   }) async {
     final masked =
         PhoneUtils.lastTenDigits(PhoneUtils.normalizeE164(phoneNumber));
@@ -445,6 +446,7 @@ class AuthRepository {
         '[AuthRepository] Calling _auth.verifyPhoneNumber for digits ending $masked');
     await _auth.verifyPhoneNumber(
       phoneNumber: phoneNumber,
+      forceResendingToken: forceResendingToken,
       verificationCompleted: (PhoneAuthCredential credential) async {
         debugPrint(
             '[AuthRepository] verifyPhoneNumber.verificationCompleted triggered');

@@ -160,13 +160,31 @@ class AiCvService {
 
         final data = response.data;
         if (data['success'] == true && data['cvData'] is Map) {
-          final Map<String, dynamic> cvData = Map<String, dynamic>.from(data['cvData'] as Map);
+          final Map<String, dynamic> cvData =
+              _deepConvertMap(data['cvData'] as Map);
           debugPrint('[AiCvService] Successfully received AI CV from backend.');
+          final fallbackCv = _buildLocalAtsCv(
+            candidate: candidate,
+            fullName: fullName,
+            locationStr: locationStr,
+            targetJobRole: effectiveTargetRole,
+            targetIndustry: effectiveTargetIndustry,
+            regularExperience: regularExperience,
+            internshipExperience: internshipExperience,
+            projects: projList,
+            skills: skillList,
+            education: eduList,
+            certifications: certList,
+            achievements: achievementsList,
+            languages: langMap,
+            customSummary: customSummary,
+          );
           return _buildModelFromAiResponse(
             cvData: cvData,
             candidateId: candidate.uid,
             targetRole: effectiveTargetRole,
             targetIndustry: effectiveTargetIndustry,
+            fallbackCv: fallbackCv,
           );
         }
       }
@@ -283,17 +301,67 @@ class AiCvService {
     return null;
   }
 
+  Map<String, dynamic> _deepConvertMap(Map raw) {
+    return raw.map((key, value) {
+      if (value is Map) {
+        return MapEntry(key.toString(), _deepConvertMap(value));
+      }
+      if (value is List) {
+        return MapEntry(
+          key.toString(),
+          value.map((item) => item is Map ? _deepConvertMap(item) : item).toList(),
+        );
+      }
+      return MapEntry(key.toString(), value);
+    });
+  }
+
   AiCvModel _buildModelFromAiResponse({
     required Map<String, dynamic> cvData,
     required String candidateId,
     required String targetRole,
     required String targetIndustry,
+    AiCvModel? fallbackCv,
   }) {
     final now = DateTime.now();
-    return AiCvModel.fromMap(cvData, id: const Uuid().v4()).copyWith(
+    final parsed = AiCvModel.fromMap(cvData, id: const Uuid().v4());
+
+    String pickNonEmpty(String primary, String? backup) =>
+        primary.trim().isNotEmpty ? primary.trim() : (backup ?? '').trim();
+
+    return parsed.copyWith(
       candidateId: candidateId,
+      fullName: pickNonEmpty(parsed.fullName, fallbackCv?.fullName),
+      email: pickNonEmpty(parsed.email, fallbackCv?.email),
+      phone: pickNonEmpty(parsed.phone, fallbackCv?.phone),
+      location: pickNonEmpty(parsed.location, fallbackCv?.location),
       targetJobRole: targetRole,
       targetIndustry: targetIndustry,
+      summary: pickNonEmpty(parsed.summary, fallbackCv?.summary),
+      skillCategories: parsed.skillCategories.isNotEmpty
+          ? parsed.skillCategories
+          : (fallbackCv?.skillCategories ?? parsed.skillCategories),
+      workExperience: parsed.workExperience.isNotEmpty
+          ? parsed.workExperience
+          : (fallbackCv?.workExperience ?? parsed.workExperience),
+      internships: parsed.internships.isNotEmpty
+          ? parsed.internships
+          : (fallbackCv?.internships ?? parsed.internships),
+      projects: parsed.projects.isNotEmpty
+          ? parsed.projects
+          : (fallbackCv?.projects ?? parsed.projects),
+      education: parsed.education.isNotEmpty
+          ? parsed.education
+          : (fallbackCv?.education ?? parsed.education),
+      certifications: parsed.certifications.isNotEmpty
+          ? parsed.certifications
+          : (fallbackCv?.certifications ?? parsed.certifications),
+      achievements: parsed.achievements.isNotEmpty
+          ? parsed.achievements
+          : (fallbackCv?.achievements ?? parsed.achievements),
+      languages: parsed.languages.isNotEmpty
+          ? parsed.languages
+          : (fallbackCv?.languages ?? parsed.languages),
       createdAt: now,
       updatedAt: now,
       isSaved: false,

@@ -582,6 +582,9 @@ class AuthController extends AsyncNotifier<void> {
     required String phoneNumber,
     required Function(String verificationId) onCodeSent,
     required Function(PhoneAuthCredential) onAutoVerified,
+    Function(FirebaseAuthException error, String friendlyMessage)? onVerificationFailed,
+    Function(String verificationId, int? resendToken)? onCodeSentWithToken,
+    int? forceResendingToken,
     String? correlationId,
   }) async {
     final corrId = correlationId ??
@@ -598,12 +601,13 @@ class AuthController extends AsyncNotifier<void> {
           'Calling verifyPhoneNumber for ${OtpFlowDiagnostics.maskPhone(phoneNumber)}',
     );
 
-    if (state.isLoading) return;
     state = const AsyncValue.loading();
     try {
       await _authRepository.verifyPhoneNumber(
         phoneNumber: phoneNumber,
+        forceResendingToken: forceResendingToken,
         verificationCompleted: (credential) {
+          state = const AsyncValue.data(null);
           OtpFlowDiagnostics.log(
             flowId: OtpFlowDiagnostics.flowProfilePhoneUpdate,
             correlationId: corrId,
@@ -613,7 +617,7 @@ class AuthController extends AsyncNotifier<void> {
           );
           onAutoVerified(credential);
         },
-        codeSent: (verificationId, forceResendingToken) {
+        codeSent: (verificationId, resendToken) {
           state = const AsyncValue.data(null);
           OtpFlowDiagnostics.log(
             flowId: OtpFlowDiagnostics.flowProfilePhoneUpdate,
@@ -622,9 +626,13 @@ class AuthController extends AsyncNotifier<void> {
             status: OtpFlowDiagnostics.statusSuccess,
             elapsedMs: sw.elapsedMilliseconds,
             details:
-                'vId=${OtpFlowDiagnostics.maskVerificationId(verificationId)}, resendToken=$forceResendingToken',
+                'vId=${OtpFlowDiagnostics.maskVerificationId(verificationId)}, resendToken=$resendToken',
           );
-          onCodeSent(verificationId);
+          if (onCodeSentWithToken != null) {
+            onCodeSentWithToken(verificationId, resendToken);
+          } else {
+            onCodeSent(verificationId);
+          }
           if (context.mounted) {
             ScaffoldMessenger.of(
               context,
@@ -642,14 +650,18 @@ class AuthController extends AsyncNotifier<void> {
             error: e,
           );
           state = AsyncValue.error(e, StackTrace.current);
-          if (context.mounted) {
-            final message = _getFriendlyPhoneAuthErrorMessage(e);
+          final message = _getFriendlyPhoneAuthErrorMessage(e);
+          onVerificationFailed?.call(e, message);
+          if (context.mounted && onVerificationFailed == null) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(content: Text(message)),
             );
           }
         },
         codeAutoRetrievalTimeout: (verificationId) {
+          if (state.isLoading) {
+            state = const AsyncValue.data(null);
+          }
           OtpFlowDiagnostics.log(
             flowId: OtpFlowDiagnostics.flowProfilePhoneUpdate,
             correlationId: corrId,
@@ -673,10 +685,17 @@ class AuthController extends AsyncNotifier<void> {
         stackTrace: st,
       );
       state = AsyncValue.error(e, st);
-      if (context.mounted) {
-        final message = e is FirebaseAuthException
-            ? _getFriendlyPhoneAuthErrorMessage(e)
-            : 'Failed to initiate phone verification: $e';
+      final authError = e is FirebaseAuthException
+          ? e
+          : FirebaseAuthException(
+              code: 'unknown',
+              message: 'Failed to initiate phone verification: $e',
+            );
+      final message = e is FirebaseAuthException
+          ? _getFriendlyPhoneAuthErrorMessage(e)
+          : 'Failed to initiate phone verification: $e';
+      onVerificationFailed?.call(authError, message);
+      if (context.mounted && onVerificationFailed == null) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(message)),
         );

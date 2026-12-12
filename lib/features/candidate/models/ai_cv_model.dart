@@ -397,9 +397,47 @@ class AiCvModel {
   }
 
   factory AiCvModel.fromMap(Map<String, dynamic> map, {String? id}) {
+    Map<String, dynamic> deepConvertMap(Map raw) {
+      return raw.map((key, value) {
+        if (value is Map) {
+          return MapEntry(key.toString(), deepConvertMap(value));
+        }
+        if (value is List) {
+          return MapEntry(
+            key.toString(),
+            value.map((item) => item is Map ? deepConvertMap(item) : item).toList(),
+          );
+        }
+        return MapEntry(key.toString(), value);
+      });
+    }
+
     List<T> parseList<T>(dynamic raw, T Function(Map<String, dynamic>) fromMap) {
       if (raw is List) {
-        return raw.whereType<Map<String, dynamic>>().map(fromMap).toList();
+        return raw
+            .whereType<Map>()
+            .map((item) => fromMap(deepConvertMap(item)))
+            .toList();
+      }
+      return [];
+    }
+
+    List<AiCvLanguage> parseLanguages(dynamic raw) {
+      if (raw is List) {
+        return parseList(raw, AiCvLanguage.fromMap);
+      }
+      if (raw is Map) {
+        return raw.entries
+            .where((e) => e.key != null && e.key.toString().trim().isNotEmpty)
+            .map(
+              (e) => AiCvLanguage(
+                name: e.key.toString().trim(),
+                proficiency: e.value?.toString().trim().isNotEmpty == true
+                    ? e.value.toString().trim()
+                    : 'Fluent',
+              ),
+            )
+            .toList();
       }
       return [];
     }
@@ -407,6 +445,9 @@ class AiCvModel {
     List<String> parseStringList(dynamic raw) {
       if (raw is List) {
         return raw.where((e) => e != null).map((e) => e.toString()).toList();
+      }
+      if (raw is String && raw.trim().isNotEmpty) {
+        return [raw.trim()];
       }
       return [];
     }
@@ -428,7 +469,7 @@ class AiCvModel {
       education: parseList(map['education'], AiCvEducation.fromMap),
       certifications: parseList(map['certifications'], AiCvCertification.fromMap),
       achievements: parseStringList(map['achievements']),
-      languages: parseList(map['languages'], AiCvLanguage.fromMap),
+      languages: parseLanguages(map['languages']),
       createdAt: _parseDate(map['createdAt']),
       updatedAt: _parseDate(map['updatedAt']),
       isSaved: map['isSaved'] is bool ? map['isSaved'] as bool : false,
