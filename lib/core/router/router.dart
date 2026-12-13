@@ -25,6 +25,35 @@ import '../../features/mentorship/views/mentorship_requests_screen.dart';
 import '../../features/mentorship/views/mentorship_chat_list_screen.dart';
 import '../../features/mentorship/views/mentorship_chat_screen.dart';
 
+bool isExternalFirebaseAuthCallbackUri(Uri uri) {
+  final scheme = uri.scheme.toLowerCase();
+  final host = uri.host.toLowerCase();
+  final path = uri.path.toLowerCase();
+
+  if (scheme.startsWith('app-') &&
+      (host == 'firebaseauth' ||
+          path.contains('firebaseauth') ||
+          path == '/link')) {
+    return true;
+  }
+  if (scheme.startsWith('com.googleusercontent.apps.') &&
+      (host == 'firebaseauth' ||
+          path.contains('firebaseauth') ||
+          path == '/link')) {
+    return true;
+  }
+  if (host == 'firebaseauth' ||
+      path == '/firebaseauth/link' ||
+      path.startsWith('/firebaseauth/') ||
+      path.startsWith('/__/auth/')) {
+    return true;
+  }
+  if (path == '/link' && uri.queryParameters.containsKey('deep_link_id')) {
+    return true;
+  }
+  return false;
+}
+
 class _RouterRefresh extends ChangeNotifier {
   _RouterRefresh(Ref ref) {
     _authSub = ref.listen(authStateChangesProvider, (_, _) {
@@ -49,23 +78,34 @@ class _RouterRefresh extends ChangeNotifier {
 final routerProvider = Provider<GoRouter>((ref) {
   final refresh = _RouterRefresh(ref);
   ref.onDispose(refresh.dispose);
+  String? lastValidLocation;
 
   final router = GoRouter(
     initialLocation: '/home',
     refreshListenable: refresh,
     redirect: (context, state) {
+      final authState = ref.read(authStateChangesProvider);
+      final hasError = authState.hasError;
+      final currentUser = FirebaseAuth.instance.currentUser;
+      final isAuthenticated =
+          authState.value != null || (currentUser != null && !hasError);
+
+      if (isExternalFirebaseAuthCallbackUri(state.uri)) {
+        final fallback =
+            lastValidLocation ?? (isAuthenticated ? '/home' : '/login');
+        debugPrint(
+          '[ROUTER_TRACE] redirect: ignoring Firebase Auth callback (${state.uri.scheme}://${state.uri.host}${state.uri.path}) -> returning $fallback',
+        );
+        return fallback;
+      }
+
       final hold = ref.read(authNavigationHoldProvider);
       if (hold) {
         debugPrint('[ROUTER_TRACE] redirect: hold=true, suppressing redirection for ${state.uri.path}');
         return null;
       }
 
-      final authState = ref.read(authStateChangesProvider);
       final isLoading = authState.isLoading;
-      final hasError = authState.hasError;
-      final currentUser = FirebaseAuth.instance.currentUser;
-      final isAuthenticated =
-          authState.value != null || (currentUser != null && !hasError);
 
       final isOtpVerification = state.uri.path == '/otp-verification';
       final isLoggingIn = state.uri.path == '/login';
@@ -83,6 +123,7 @@ final routerProvider = Provider<GoRouter>((ref) {
             isOtpVerification ||
             isTermsAndConditions) {
           debugPrint('[ROUTER_TRACE] redirect: authenticated on auth screen (${state.uri.path}) -> redirecting to /home');
+          lastValidLocation = '/home';
           return '/home';
         }
       } else {
@@ -91,8 +132,15 @@ final routerProvider = Provider<GoRouter>((ref) {
             !isOtpVerification &&
             !isTermsAndConditions) {
           debugPrint('[ROUTER_TRACE] redirect: unauthenticated on protected screen (${state.uri.path}) -> redirecting to /login');
+          lastValidLocation = '/login';
           return '/login';
         }
+      }
+
+      if (!isOtpVerification &&
+          state.uri.scheme.isEmpty &&
+          state.uri.path.isNotEmpty) {
+        lastValidLocation = state.uri.toString();
       }
 
       debugPrint('[ROUTER_TRACE] redirect: no redirection needed for ${state.uri.path} (authenticated=$isAuthenticated)');

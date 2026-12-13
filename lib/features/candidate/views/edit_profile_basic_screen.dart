@@ -679,6 +679,11 @@ class _EditProfileBasicScreenState
                   smsCode,
                   newPhoneNumber,
                   correlationId: correlationId,
+                  onError: (msg) {
+                    if (dialogContext.mounted) {
+                      setDialogState(() => dialogError = msg);
+                    }
+                  },
                 );
               },
               style: ElevatedButton.styleFrom(
@@ -700,7 +705,16 @@ class _EditProfileBasicScreenState
     PhoneAuthCredential credential,
     String phoneNumber, {
     String? correlationId,
+    void Function(String message)? onError,
   }) async {
+    void reportError(String message) {
+      if (onError != null) {
+        onError(message);
+      } else {
+        _showMessage(message, isError: true);
+      }
+    }
+
     final corrId = correlationId ??
         OtpFlowDiagnostics.generateCorrelationId(
             OtpFlowDiagnostics.flowProfilePhoneUpdate);
@@ -742,14 +756,11 @@ class _EditProfileBasicScreenState
           await authRepo.claimVerifiedPhone(phoneNumber);
           linkedOnAuth = true;
         } catch (claimError) {
-          _showMessage(
-            FirebaseErrorHandler.getMessage(claimError),
-            isError: true,
-          );
+          reportError(FirebaseErrorHandler.getMessage(claimError));
           return false;
         }
       } else {
-        _showMessage(FirebaseErrorHandler.getMessage(e), isError: true);
+        reportError(FirebaseErrorHandler.getMessage(e));
         return false;
       }
     } catch (e, st) {
@@ -761,7 +772,7 @@ class _EditProfileBasicScreenState
         error: e,
         stackTrace: st,
       );
-      _showMessage(FirebaseErrorHandler.getMessage(e), isError: true);
+      reportError(FirebaseErrorHandler.getMessage(e));
       return false;
     }
 
@@ -774,9 +785,8 @@ class _EditProfileBasicScreenState
         status: OtpFlowDiagnostics.statusFailure,
         details: 'Session expired before number could be saved',
       );
-      _showMessage(
+      reportError(
         'Your session expired before the number could be saved. Please sign in and try again.',
-        isError: true,
       );
       return false;
     }
@@ -802,9 +812,8 @@ class _EditProfileBasicScreenState
         error: e,
         stackTrace: st,
       );
-      _showMessage(
+      reportError(
         'The code was correct, but the mobile number could not be saved. Please try again.',
-        isError: true,
       );
       return false;
     }
@@ -813,7 +822,7 @@ class _EditProfileBasicScreenState
 
   Future<void> _verifyOtp(
       String verificationId, String smsCode, String newPhoneNumber,
-      {String? correlationId}) async {
+      {String? correlationId, void Function(String message)? onError}) async {
     if (_isVerifyingOtp) return;
     final activeCorrelationId = correlationId ??
         OtpFlowDiagnostics.generateCorrelationId(
@@ -838,7 +847,12 @@ class _EditProfileBasicScreenState
         details:
             'Validation failed: vIdLength=${trimmedVId.length}, codeLength=${trimmedCode.length}',
       );
-      _showMessage('Enter the 6-digit code sent to your mobile number.', isError: true);
+      final msg = 'Enter the 6-digit code sent to your mobile number.';
+      if (onError != null) {
+        onError(msg);
+      } else {
+        _showMessage(msg, isError: true);
+      }
       return;
     }
 
@@ -862,7 +876,7 @@ class _EditProfileBasicScreenState
         status: OtpFlowDiagnostics.statusSuccess,
       );
       final saved = await _saveVerifiedPhone(credential, newPhoneNumber,
-          correlationId: activeCorrelationId);
+          correlationId: activeCorrelationId, onError: onError);
       if (saved && mounted) {
         Navigator.pop(context);
         _completePhoneNumber = newPhoneNumber;

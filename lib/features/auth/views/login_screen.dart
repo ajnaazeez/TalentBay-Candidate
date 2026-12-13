@@ -357,6 +357,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         onChanged: (phone) {
                           _fullPhoneNumber = phone.completeNumber;
                         },
+                        onCountryChanged: (country) {
+                          final digits =
+                              _phoneController.text.replaceAll(RegExp(r'\D'), '');
+                          _fullPhoneNumber = digits.isNotEmpty
+                              ? '+${country.dialCode}$digits'
+                              : '';
+                        },
                       ),
                     ],
 

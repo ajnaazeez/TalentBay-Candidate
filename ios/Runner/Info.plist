@@ -29,7 +29,9 @@
     <string>Editor</string>
     <key>CFBundleURLSchemes</key>
     <array>
+      <string>app-1-615421954739-ios-47f7993c182200b3627ec6</string>
       <string>com.googleusercontent.apps.615421954739-8edclet0b52bcuitlghhjptd8uqt49sr</string>
+      <string>com.googleusercontent.apps.615421954739-2nb304vuibcbtghg1pilrs6r1ot23me9</string>
       <string>app-1-615421954739-ios-c7ef87513c6ff6a1627ec6</string>
     </array>
   </dict>

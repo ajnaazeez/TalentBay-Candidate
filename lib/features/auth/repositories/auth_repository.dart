@@ -1,4 +1,4 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
+﻿import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
@@ -28,23 +28,34 @@ class AuthRepository {
 
   Future<UserCredential> signInWithEmail(String email, String password) async {
     try {
+      debugPrint('[LOGIN_DEBUG] Firebase sign-in started');
+
       final userCredential = await _auth.signInWithEmailAndPassword(
-        email: email,
+        email: email.trim(),
         password: password,
       );
 
-      // Check user role
+      debugPrint('[LOGIN_DEBUG] Firebase Auth sign-in SUCCESS');
+      debugPrint('[LOGIN_DEBUG] UID: ${userCredential.user?.uid}');
+
       final user = userCredential.user;
       if (user != null) {
+        debugPrint('[LOGIN_DEBUG] verifyUserRole started');
         await verifyUserRole(user);
+        debugPrint('[LOGIN_DEBUG] verifyUserRole SUCCESS');
       }
 
       return userCredential;
-    } catch (e) {
+    } on FirebaseAuthException catch (e) {
+      debugPrint('[LOGIN_DEBUG] Firebase Auth error code: ${e.code}');
+      debugPrint('[LOGIN_DEBUG] Firebase Auth error message: ${e.message}');
+      rethrow;
+    } catch (e, stackTrace) {
+      debugPrint('[LOGIN_DEBUG] Other login error: $e');
+      debugPrint('[LOGIN_DEBUG] StackTrace: $stackTrace');
       rethrow;
     }
   }
-
   Future<void> verifyUserRole(User user) async {
     final docSnapshots = await Future.wait([
       _firestore.collection('users').doc(user.uid).get(),
@@ -533,3 +544,4 @@ class AuthRepository {
     }
   }
 }
+

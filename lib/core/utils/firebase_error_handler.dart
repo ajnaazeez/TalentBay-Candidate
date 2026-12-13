@@ -124,13 +124,25 @@ class FirebaseErrorHandler {
             : 'This account cannot be used in the candidate app.';
       case 'requires-recent-login':
         return 'For your security, sign out, sign in again, then update your mobile number.';
+      case 'app-not-authorized':
+      case 'invalid-app-credential':
+      case 'missing-client-identifier':
+        return 'App verification failed on this device. Please ensure Google Play Services is updated or use the official Play Store / signed build.';
+      case 'captcha-check-failed':
+        return 'Security verification was cancelled or failed. Please try again.';
+      case 'quota-exceeded':
+        return 'SMS verification quota exceeded. Please try again later.';
+      case 'channel-error':
+        return 'Please fill in all required fields and try again.';
       case 'internal':
+      case 'internal-error':
       case 'deadline-exceeded':
       case 'failed-precondition':
       case 'permission-denied':
       case 'unauthenticated':
-        return friendlyServer?.isNotEmpty == true
-            ? friendlyServer!
+        return friendlyServer?.isNotEmpty == true &&
+                !friendlyServer!.toLowerCase().contains('internal error has occurred')
+            ? friendlyServer
             : 'Something went wrong. Please try again.';
       default:
         if (friendlyServer != null && friendlyServer.isNotEmpty) {

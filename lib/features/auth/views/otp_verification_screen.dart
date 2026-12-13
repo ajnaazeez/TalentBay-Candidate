@@ -38,10 +38,15 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
   Timer? _timer;
   int _start = 60;
   bool _isResendEnabled = false;
+  late String _activeVerificationId;
+  int? _resendToken;
+  bool _emailOtpVerified = false;
+  bool _phoneAutoVerifyStarted = false;
 
   @override
   void initState() {
     super.initState();
+    _activeVerificationId = widget.verificationId;
     startTimer();
   }
 
@@ -88,14 +93,21 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
       if (widget.verificationType == 'email_register') {
         final regData = widget.registrationData!;
         final email = regData['email'] as String;
-        ref
-            .read(authControllerProvider.notifier)
-            .verifyEmailOtp(context, email, otp)
-            .then((verified) {
+        final Future<bool> emailCheckFuture = _emailOtpVerified
+            ? Future.value(true)
+            : ref
+                .read(authControllerProvider.notifier)
+                .verifyEmailOtp(context, email, otp);
+        emailCheckFuture.then((verified) {
           if (!mounted) return;
           if (verified) {
+            _emailOtpVerified = true;
             final phoneNumber = regData['phoneNumber'] as String?;
             if (phoneNumber != null && phoneNumber.trim().isNotEmpty) {
+              setState(() {
+                _isProcessing = false;
+                _phoneAutoVerifyStarted = false;
+              });
               final formattedPhone = phoneNumber.startsWith('+')
                   ? phoneNumber
                   : '+91$phoneNumber';
@@ -115,8 +127,9 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
                 phoneNumber: formattedPhone,
                 correlationId: regCorrId,
                 flowId: OtpFlowDiagnostics.flowAccountCreation,
-                onCodeSent: (vId) {
+                onCodeSentWithToken: (vId, resendToken) {
                   if (mounted) {
+                    _resendToken = resendToken;
                     OtpFlowDiagnostics.log(
                       flowId: OtpFlowDiagnostics.flowAccountCreation,
                       correlationId: regCorrId,
@@ -129,7 +142,7 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
                       '/otp-verification',
                       extra: {
                         'verificationId': vId,
-                        'phoneNumber': phoneNumber,
+                        'phoneNumber': formattedPhone,
                         'verificationType': 'register',
                         'correlationId': regCorrId,
                         'registrationData': regData,
@@ -137,16 +150,30 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
                     );
                   }
                 },
+                onVerificationFailed: (error, friendlyMessage) {
+                  if (mounted) {
+                    setState(() => _isProcessing = false);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(friendlyMessage),
+                        backgroundColor: Colors.red[700],
+                      ),
+                    );
+                  }
+                },
                 verificationCompleted: (credential) {
-                  if (_isProcessing) return;
-                  _isProcessing = true;
+                  if (!mounted || _phoneAutoVerifyStarted) return;
+                  setState(() {
+                    _phoneAutoVerifyStarted = true;
+                    _isProcessing = true;
+                  });
                   ref.read(authControllerProvider.notifier).completeRegistration(
                     context,
                     email: regData['email'],
                     password: regData['password'],
                     firstName: regData['firstName'],
                     lastName: regData['lastName'],
-                    phoneNumber: phoneNumber,
+                    phoneNumber: formattedPhone,
                     credential: credential,
                     correlationId: regCorrId,
                   ).whenComplete(() {
@@ -185,7 +212,7 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
           details: 'Phone: ${OtpFlowDiagnostics.maskPhone(widget.phoneNumber)}',
         );
 
-        final trimmedVId = widget.verificationId.trim();
+        final trimmedVId = _activeVerificationId.trim();
         final trimmedCode = otp.trim();
 
         if (trimmedVId.isEmpty || trimmedCode.length != 6) {
@@ -235,7 +262,7 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
           details: 'Phone: ${OtpFlowDiagnostics.maskPhone(widget.phoneNumber)}',
         );
 
-        final trimmedVId = widget.verificationId.trim();
+        final trimmedVId = _activeVerificationId.trim();
         final trimmedCode = otp.trim();
 
         if (trimmedVId.isEmpty || trimmedCode.length != 6) {
@@ -302,7 +329,7 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
           details: 'Phone: ${OtpFlowDiagnostics.maskPhone(widget.phoneNumber)}',
         );
 
-        final trimmedVId = widget.verificationId.trim();
+        final trimmedVId = _activeVerificationId.trim();
         final trimmedCode = otp.trim();
 
         if (trimmedVId.isEmpty || trimmedCode.length != 6) {
@@ -352,23 +379,107 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
     if (widget.verificationType == 'email_register') {
       final regData = widget.registrationData;
       final email = regData?['email'] ?? widget.phoneNumber;
+      setState(() => _emailOtpVerified = false);
       ref.read(authControllerProvider.notifier).sendEmailOtp(context, email);
     } else if (widget.verificationType == 'phone_link') {
       ref
           .read(authControllerProvider.notifier)
-          .sendUpdatePhoneOtp(
+          .sendUpdatePhoneOtpWithCallback(
             context: context,
             phoneNumber: widget.phoneNumber,
+            forceResendingToken: _resendToken,
+            correlationId: widget.correlationId,
+            onCodeSent: (newVId) {
+              if (mounted) {
+                setState(() => _activeVerificationId = newVId);
+              }
+            },
+            onCodeSentWithToken: (newVId, newToken) {
+              if (mounted) {
+                setState(() {
+                  _activeVerificationId = newVId;
+                  _resendToken = newToken;
+                });
+              }
+            },
+            onVerificationFailed: (error, friendlyMessage) {
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(friendlyMessage),
+                    backgroundColor: Colors.red[700],
+                  ),
+                );
+              }
+            },
+            onAutoVerified: (credential) {
+              ref
+                  .read(authControllerProvider.notifier)
+                  .verifyUpdatePhoneCredential(
+                    context,
+                    credential,
+                    correlationId: widget.correlationId,
+                  )
+                  .then((saved) {
+                if (saved && mounted) {
+                  context.go('/home');
+                }
+              });
+            },
           );
     } else {
+      final flowId = widget.verificationType == 'register'
+          ? OtpFlowDiagnostics.flowAccountCreation
+          : OtpFlowDiagnostics.flowPhoneSignIn;
       ref.read(authControllerProvider.notifier).sendOtp(
             context: context,
             phoneNumber: widget.phoneNumber,
+            forceResendingToken: _resendToken,
+            correlationId: widget.correlationId,
+            flowId: flowId,
+            onCodeSentWithToken: (newVId, newToken) {
+              if (mounted) {
+                setState(() {
+                  _activeVerificationId = newVId;
+                  _resendToken = newToken;
+                });
+              }
+            },
+            onVerificationFailed: (error, friendlyMessage) {
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(friendlyMessage),
+                    backgroundColor: Colors.red[700],
+                  ),
+                );
+              }
+            },
             verificationCompleted: (credential) {
-              if (widget.verificationType == 'login') {
+              if (!mounted) return;
+              if (widget.verificationType == 'register' &&
+                  widget.registrationData != null) {
+                final regData = widget.registrationData!;
+                ref.read(authControllerProvider.notifier).completeRegistration(
+                      context,
+                      email: regData['email'],
+                      password: regData['password'],
+                      firstName: regData['firstName'],
+                      lastName: regData['lastName'],
+                      phoneNumber:
+                          (regData['phoneNumber'] as String?) ??
+                          widget.phoneNumber,
+                      credential: credential,
+                      correlationId: widget.correlationId,
+                    );
+              } else if (widget.verificationType == 'login') {
                 ref
                     .read(authControllerProvider.notifier)
-                    .completePhoneLogin(context, credential);
+                    .completePhoneLogin(
+                      context,
+                      credential,
+                      correlationId: widget.correlationId,
+                    );
               }
             },
           );

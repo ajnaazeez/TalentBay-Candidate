@@ -400,6 +400,13 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                           });
                         }
                       },
+                      onCountryChanged: (country) {
+                        final digits =
+                            _phoneController.text.replaceAll(RegExp(r'\D'), '');
+                        _fullPhoneNumber = digits.isNotEmpty
+                            ? '+${country.dialCode}$digits'
+                            : '';
+                      },
                     ),
                     if (_phoneError != null) ...[
                       const SizedBox(height: 6),

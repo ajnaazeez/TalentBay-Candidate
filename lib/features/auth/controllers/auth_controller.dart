@@ -47,6 +47,7 @@ final authStateChangesProvider = StreamProvider<User?>((ref) {
 class AuthController extends AsyncNotifier<void> {
   late final AuthRepository _authRepository;
   bool _phoneLoginInFlight = false;
+  bool _sendOtpInFlight = false;
 
   void _showError(BuildContext context, Object error) {
     if (!context.mounted) return;
@@ -92,17 +93,22 @@ class AuthController extends AsyncNotifier<void> {
     String email,
     String password,
   ) async {
-    state = const AsyncValue.loading();
-    state = await AsyncValue.guard(() async {
-      await _authRepository.signInWithEmail(email, password);
-    });
+    _holdNavigation(true);
+    try {
+      state = const AsyncValue.loading();
+      state = await AsyncValue.guard(() async {
+        await _authRepository.signInWithEmail(email, password);
+      });
 
-    if (state.hasError) {
-      _showError(context, state.error ?? 'Login failed');
-    } else {
-      if (context.mounted) {
-        context.go('/home');
+      if (state.hasError) {
+        _showError(context, state.error ?? 'Login failed');
+      } else {
+        if (context.mounted) {
+          context.go('/home');
+        }
       }
+    } finally {
+      _holdNavigation(false);
     }
   }
 
@@ -115,25 +121,30 @@ class AuthController extends AsyncNotifier<void> {
     String? phoneNumber,
     bool shouldNavigate = true,
   }) async {
-    state = const AsyncValue.loading();
-    state = await AsyncValue.guard(() async {
-      await _authRepository.signUpWithEmail(
-        email: email,
-        password: password,
-        firstName: firstName,
-        lastName: lastName,
-        phoneNumber: phoneNumber,
-      );
-    });
+    _holdNavigation(true);
+    try {
+      state = const AsyncValue.loading();
+      state = await AsyncValue.guard(() async {
+        await _authRepository.signUpWithEmail(
+          email: email,
+          password: password,
+          firstName: firstName,
+          lastName: lastName,
+          phoneNumber: phoneNumber,
+        );
+      });
 
-    if (!state.hasError) {
-      if (shouldNavigate && context.mounted) {
-        context.go('/home');
+      if (!state.hasError) {
+        if (shouldNavigate && context.mounted) {
+          context.go('/home');
+        }
+        return true;
       }
-      return true;
+      _showError(context, state.error ?? 'Could not create your account.');
+      return false;
+    } finally {
+      _holdNavigation(false);
     }
-    _showError(context, state.error ?? 'Could not create your account.');
-    return false;
   }
 
   String _getFriendlyPhoneAuthErrorMessage(FirebaseAuthException e) {
@@ -145,14 +156,18 @@ class AuthController extends AsyncNotifier<void> {
                 e.message!.contains('format of the phone number')))) {
       return 'Please enter a valid mobile number.';
     }
-    return e.message ?? 'Verification Failed';
+    return FirebaseErrorHandler.getMessage(e);
   }
 
   Future<void> sendOtp({
     required BuildContext context,
     required String phoneNumber,
     Function(String verificationId)? onCodeSent,
+    Function(String verificationId, int? resendToken)? onCodeSentWithToken,
     Function(PhoneAuthCredential credential)? verificationCompleted,
+    Function(FirebaseAuthException error, String friendlyMessage)?
+        onVerificationFailed,
+    int? forceResendingToken,
     String? correlationId,
     String flowId = OtpFlowDiagnostics.flowPhoneSignIn,
   }) async {
@@ -169,21 +184,25 @@ class AuthController extends AsyncNotifier<void> {
           'Calling verifyPhoneNumber for ${OtpFlowDiagnostics.maskPhone(phoneNumber)}',
     );
 
-    if (state.isLoading) {
+    if (_sendOtpInFlight) {
       OtpFlowDiagnostics.log(
         flowId: flowId,
         correlationId: corrId,
         stage: OtpFlowDiagnostics.stageFirebasePhoneVerifyStarted,
         status: OtpFlowDiagnostics.statusInfo,
-        details: 'sendOtp skipped because state.isLoading is true',
+        details: 'sendOtp skipped because an OTP request is already in flight',
       );
       return;
     }
+    _sendOtpInFlight = true;
     state = const AsyncValue.loading();
     try {
       await _authRepository.verifyPhoneNumber(
         phoneNumber: phoneNumber,
+        forceResendingToken: forceResendingToken,
         verificationCompleted: (credential) {
+          _sendOtpInFlight = false;
+          state = const AsyncValue.data(null);
           OtpFlowDiagnostics.log(
             flowId: flowId,
             correlationId: corrId,
@@ -196,7 +215,8 @@ class AuthController extends AsyncNotifier<void> {
             verificationCompleted(credential);
           }
         },
-        codeSent: (verificationId, forceResendingToken) {
+        codeSent: (verificationId, resendToken) {
+          _sendOtpInFlight = false;
           state = const AsyncValue.data(null);
           OtpFlowDiagnostics.log(
             flowId: flowId,
@@ -205,9 +225,11 @@ class AuthController extends AsyncNotifier<void> {
             status: OtpFlowDiagnostics.statusSuccess,
             elapsedMs: sw.elapsedMilliseconds,
             details:
-                'vId=${OtpFlowDiagnostics.maskVerificationId(verificationId)}, resendToken=$forceResendingToken',
+                'vId=${OtpFlowDiagnostics.maskVerificationId(verificationId)}, resendToken=$resendToken',
           );
-          if (onCodeSent != null) {
+          if (onCodeSentWithToken != null) {
+            onCodeSentWithToken(verificationId, resendToken);
+          } else if (onCodeSent != null) {
             onCodeSent(verificationId);
           }
           if (context.mounted) {
@@ -217,6 +239,7 @@ class AuthController extends AsyncNotifier<void> {
           }
         },
         verificationFailed: (e) {
+          _sendOtpInFlight = false;
           OtpFlowDiagnostics.log(
             flowId: flowId,
             correlationId: corrId,
@@ -227,14 +250,19 @@ class AuthController extends AsyncNotifier<void> {
             error: e,
           );
           state = AsyncValue.error(e, StackTrace.current);
-          if (context.mounted) {
-            final message = _getFriendlyPhoneAuthErrorMessage(e);
+          final message = _getFriendlyPhoneAuthErrorMessage(e);
+          onVerificationFailed?.call(e, message);
+          if (context.mounted && onVerificationFailed == null) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(content: Text(message)),
             );
           }
         },
         codeAutoRetrievalTimeout: (verificationId) {
+          _sendOtpInFlight = false;
+          if (state.isLoading) {
+            state = const AsyncValue.data(null);
+          }
           OtpFlowDiagnostics.log(
             flowId: flowId,
             correlationId: corrId,
@@ -246,6 +274,7 @@ class AuthController extends AsyncNotifier<void> {
         },
       );
     } catch (e, st) {
+      _sendOtpInFlight = false;
       debugPrint('[AuthController] sendOtp failed synchronously: $e\n$st');
       OtpFlowDiagnostics.log(
         flowId: flowId,
@@ -258,10 +287,17 @@ class AuthController extends AsyncNotifier<void> {
         stackTrace: st,
       );
       state = AsyncValue.error(e, st);
-      if (context.mounted) {
-        final message = e is FirebaseAuthException
-            ? _getFriendlyPhoneAuthErrorMessage(e)
-            : 'Failed to initiate phone verification: $e';
+      final authError = e is FirebaseAuthException
+          ? e
+          : FirebaseAuthException(
+              code: 'unknown',
+              message: 'Failed to initiate phone verification: $e',
+            );
+      final message = e is FirebaseAuthException
+          ? _getFriendlyPhoneAuthErrorMessage(e)
+          : 'Failed to initiate phone verification: $e';
+      onVerificationFailed?.call(authError, message);
+      if (context.mounted && onVerificationFailed == null) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(message)),
         );
@@ -713,8 +749,6 @@ class AuthController extends AsyncNotifier<void> {
         OtpFlowDiagnostics.generateCorrelationId(
             OtpFlowDiagnostics.flowProfilePhoneUpdate);
     state = const AsyncValue.loading();
-    bool success = false;
-    final sw = Stopwatch()..start();
 
     final trimmedVId = verificationId.trim();
     final trimmedCode = smsCode.trim();
@@ -740,17 +774,36 @@ class AuthController extends AsyncNotifier<void> {
       return false;
     }
 
+    OtpFlowDiagnostics.log(
+      flowId: OtpFlowDiagnostics.flowProfilePhoneUpdate,
+      correlationId: corrId,
+      stage: OtpFlowDiagnostics.stageFirebaseCredentialCreated,
+      status: OtpFlowDiagnostics.statusSuccess,
+    );
+    final credential = PhoneAuthProvider.credential(
+      verificationId: trimmedVId,
+      smsCode: trimmedCode,
+    );
+    return verifyUpdatePhoneCredential(
+      context,
+      credential,
+      correlationId: corrId,
+    );
+  }
+
+  Future<bool> verifyUpdatePhoneCredential(
+    BuildContext context,
+    PhoneAuthCredential credential, {
+    String? correlationId,
+  }) async {
+    final corrId = correlationId ??
+        OtpFlowDiagnostics.generateCorrelationId(
+            OtpFlowDiagnostics.flowProfilePhoneUpdate);
+    state = const AsyncValue.loading();
+    bool success = false;
+    final sw = Stopwatch()..start();
+
     state = await AsyncValue.guard(() async {
-      OtpFlowDiagnostics.log(
-        flowId: OtpFlowDiagnostics.flowProfilePhoneUpdate,
-        correlationId: corrId,
-        stage: OtpFlowDiagnostics.stageFirebaseCredentialCreated,
-        status: OtpFlowDiagnostics.statusSuccess,
-      );
-      PhoneAuthCredential credential = PhoneAuthProvider.credential(
-        verificationId: trimmedVId,
-        smsCode: trimmedCode,
-      );
       OtpFlowDiagnostics.log(
         flowId: OtpFlowDiagnostics.flowProfilePhoneUpdate,
         correlationId: corrId,
@@ -889,8 +942,15 @@ class AuthController extends AsyncNotifier<void> {
           if (e is FirebaseAuthException) {
             if (e.code == 'credential-already-in-use' ||
                 e.code == 'phone-number-already-exists') {
-              throw Exception(
-                  'This phone number is already registered to another user account.');
+              await _authRepository.claimVerifiedPhone(phoneNumber);
+              final uid = FirebaseAuth.instance.currentUser?.uid;
+              if (uid != null) {
+                await _authRepository.syncPhoneToAccount(
+                  uid: uid,
+                  phoneNumber: phoneNumber,
+                );
+              }
+              return;
             } else if (e.code == 'provider-already-linked') {
               // Already linked to this user account, safe to proceed
               return;
