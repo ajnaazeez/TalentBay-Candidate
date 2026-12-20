@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:io';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
+import 'package:in_app_purchase_storekit/in_app_purchase_storekit.dart';
 import 'package:razorpay_flutter/razorpay_flutter.dart';
 import 'package:talentbay_candidate/core/router/router.dart';
 import 'package:talentbay_candidate/features/candidate/controllers/candidate_controller.dart';
@@ -57,7 +57,6 @@ class SubscriptionController extends Notifier<bool> {
   late PaymentService _paymentService;
   StreamSubscription<List<PurchaseDetails>>? _iapSubscription;
   WeakReference<BuildContext>? _contextRef;
-  int? _selectedPlanDurationDays;
   String? _currentOrderId;
   String? _currentPlanId;
   bool _didRecoverPayments = false;
@@ -209,7 +208,6 @@ class SubscriptionController extends Notifier<bool> {
 
       _currentOrderId = orderId;
       _currentPlanId = plan['id']?.toString();
-      _selectedPlanDurationDays = plan['durationDays'];
 
       _paymentService.openCheckout(
         email: user.email,
@@ -268,8 +266,6 @@ class SubscriptionController extends Notifier<bool> {
 
         final PurchaseParam purchaseParam = PurchaseParam(productDetails: productDetails);
         
-        // On iOS, the 7_days_trial plan represents the 1-month introductory offer (30 days)
-        _selectedPlanDurationDays = (plan['id'] == '7_days_trial') ? 30 : plan['durationDays'];
         _currentPlanId = plan['id']?.toString();
 
         await InAppPurchase.instance.buyNonConsumable(purchaseParam: purchaseParam);
@@ -289,12 +285,13 @@ class SubscriptionController extends Notifier<bool> {
       if (purchaseDetails.status == PurchaseStatus.pending) {
         state = true;
       } else {
+        bool shouldCompletePurchase = true;
         if (purchaseDetails.status == PurchaseStatus.error) {
           state = false;
           _handleIAPError(purchaseDetails.error);
         } else if (purchaseDetails.status == PurchaseStatus.purchased ||
             purchaseDetails.status == PurchaseStatus.restored) {
-          await _handleIAPSuccess(purchaseDetails);
+          shouldCompletePurchase = await _handleIAPSuccess(purchaseDetails);
         } else if (purchaseDetails.status == PurchaseStatus.canceled) {
           state = false;
           final context = _contextRef?.target;
@@ -305,7 +302,7 @@ class SubscriptionController extends Notifier<bool> {
           }
         }
 
-        if (purchaseDetails.pendingCompletePurchase) {
+        if (shouldCompletePurchase && purchaseDetails.pendingCompletePurchase) {
           await InAppPurchase.instance.completePurchase(purchaseDetails);
         }
       }
@@ -322,52 +319,147 @@ class SubscriptionController extends Notifier<bool> {
     }
   }
 
-  Future<void> _handleIAPSuccess(PurchaseDetails purchaseDetails) async {
+  Future<Map<String, dynamic>> _callVerifyAppleSubscription(
+    Map<String, dynamic> payload,
+  ) async {
+    final callable = FirebaseFunctions.instanceFor(region: 'us-central1')
+        .httpsCallable(
+          'verifyAppleSubscription',
+          options: HttpsCallableOptions(timeout: const Duration(seconds: 45)),
+        );
+
+    HttpsCallableResult response;
+    try {
+      response = await callable.call(payload);
+    } on FirebaseFunctionsException catch (fe) {
+      if (fe.code == 'unavailable' || fe.code == 'deadline-exceeded') {
+        await Future.delayed(const Duration(milliseconds: 1200));
+        response = await callable.call(payload);
+      } else {
+        rethrow;
+      }
+    }
+
+    return response.data is Map
+        ? Map<String, dynamic>.from(response.data as Map)
+        : <String, dynamic>{};
+  }
+
+  @visibleForTesting
+  Future<bool> verifyAndSyncApplePurchase(
+    PurchaseDetails purchaseDetails, {
+    Future<Map<String, dynamic>> Function(Map<String, dynamic> payload)?
+        verifierOverride,
+    String? candidateUidOverride,
+  }) {
+    return _handleIAPSuccess(
+      purchaseDetails,
+      verifierOverride: verifierOverride,
+      candidateUidOverride: candidateUidOverride,
+    );
+  }
+
+  Future<bool> _handleIAPSuccess(
+    PurchaseDetails purchaseDetails, {
+    Future<Map<String, dynamic>> Function(Map<String, dynamic> payload)?
+        verifierOverride,
+    String? candidateUidOverride,
+  }) async {
     state = true;
     try {
-      final user = ref.read(candidateControllerProvider).value;
-      if (user == null) return;
+      final uid =
+          candidateUidOverride ??
+          ref.read(candidateControllerProvider).value?.uid ??
+          FirebaseAuth.instance.currentUser?.uid;
+      if (uid == null || uid.trim().isEmpty) {
+        _showPaymentMessage(
+          'Please sign in to verify your Apple subscription.',
+          isError: true,
+        );
+        return false;
+      }
 
-      // Update Firestore
-      final days = _selectedPlanDurationDays ?? 30;
-      final expiryDate = DateTime.now().add(Duration(days: days));
+      var verificationToken =
+          purchaseDetails.verificationData.serverVerificationData.trim();
+      if (verificationToken.isEmpty && Platform.isIOS && verifierOverride == null) {
+        try {
+          final storeKitAddition = InAppPurchase.instance
+              .getPlatformAddition<InAppPurchaseStoreKitPlatformAddition>();
+          final refreshed = await storeKitAddition.refreshPurchaseVerificationData();
+          verificationToken = refreshed?.serverVerificationData.trim() ?? '';
+        } catch (e) {
+          debugPrint('[SubscriptionController] refreshPurchaseVerificationData failed: $e');
+        }
+      }
 
-      final updateData = <String, dynamic>{
-        'isPremium': true,
-        'subscriptionExpiryDate': expiryDate.toIso8601String(),
-        'subscriptionStatus': 'active',
-        'appleSubscriptionId': purchaseDetails.purchaseID ?? purchaseDetails.transactionDate ?? 'apple_iap_active',
-        'lastUpdated': DateTime.now().toIso8601String(),
+      if (verificationToken.isEmpty) {
+        _showPaymentMessage(
+          'Missing App Store verification data. Please tap Restore Purchases or try again.',
+          isError: true,
+        );
+        return false;
+      }
+
+      final payload = <String, dynamic>{
+        'productId': purchaseDetails.productID,
+        'transactionId': purchaseDetails.purchaseID,
+        'verificationData': verificationToken,
       };
 
-      final isIntroOrTrial = _currentPlanId == '7_days_trial' || days == 7;
-      if (isIntroOrTrial) {
-        updateData['hasUsedTrial'] = true;
-      }
+      final verifier = verifierOverride ?? _callVerifyAppleSubscription;
+      final data = await verifier(payload);
 
-      await FirebaseFirestore.instance
-          .collection('candidates')
-          .doc(user.uid)
-          .update(updateData);
+      final isActive = data['subscriptionActive'] == true;
+      final isVerified = data['verified'] == true;
+      final outcome = data['outcome']?.toString() ?? '';
+      final isRestore = purchaseDetails.status == PurchaseStatus.restored;
 
-      final context = _contextRef?.target;
-      if (context != null && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(isIntroOrTrial
-                ? 'Welcome to Premium! Your introductory platform access is active.'
-                : 'Platform Fee Payment Successful! Premium Renewed.'),
-            backgroundColor: Colors.green,
-          ),
+      if (isActive) {
+        ref.read(paymentNoticeProvider.notifier).setNotice(null);
+        _showPaymentMessage(
+          isRestore
+              ? 'Apple subscription verified and restored. Your Premium access is active.'
+              : (outcome == 'already_subscribed'
+                  ? 'Your Apple subscription is already verified and active.'
+                  : 'Platform Fee Payment Successful! Premium Activated.'),
+          isError: false,
         );
+        return true;
       }
+
+      if (isVerified && (outcome == 'expired' || outcome == 'revoked')) {
+        if (!isRestore) {
+          _showPaymentMessage(
+            outcome == 'revoked'
+                ? 'This Apple subscription was refunded or revoked.'
+                : 'This Apple subscription has expired. Please renew to unlock Premium features.',
+            isError: true,
+          );
+        }
+        return true;
+      }
+
+      _showPaymentMessage(
+        'Could not verify your Apple subscription with the server. Please try Restore Purchases.',
+        isError: true,
+      );
+      return false;
+    } on FirebaseFunctionsException catch (fe) {
+      debugPrint(
+        '[SubscriptionController] verifyAppleSubscription failed: code=${fe.code}, message=${fe.message}',
+      );
+      final msg = (fe.message != null && fe.message!.trim().isNotEmpty)
+          ? fe.message!.trim()
+          : 'Apple subscription verification failed (${fe.code}).';
+      _showPaymentMessage(msg, isError: true);
+      return false;
     } catch (e) {
-      final context = _contextRef?.target;
-      if (context != null && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Platform access activation failed: $e')),
-        );
-      }
+      debugPrint('[SubscriptionController] _handleIAPSuccess unexpected error: $e');
+      _showPaymentMessage(
+        'Platform access verification failed. Please retry or use Restore Purchases.',
+        isError: true,
+      );
+      return false;
     } finally {
       state = false;
     }
@@ -630,6 +722,7 @@ class SubscriptionController extends Notifier<bool> {
   }
 
   Future<void> restorePurchases(BuildContext context) async {
+    _contextRef = WeakReference(context);
     state = true;
     try {
       final bool available = await InAppPurchase.instance.isAvailable();
@@ -640,8 +733,7 @@ class SubscriptionController extends Notifier<bool> {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Purchases restored successfully.'),
-            backgroundColor: Colors.green,
+            content: Text('Checking App Store purchases for restoration...'),
           ),
         );
       }

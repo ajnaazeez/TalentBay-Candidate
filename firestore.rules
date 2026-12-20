@@ -109,6 +109,9 @@ service cloud.firestore {
         && !('trialAiUsageCount' in request.resource.data)
         && !('activeReservationIds' in request.resource.data)
         && !('subscriptionPlanId' in request.resource.data)
+        && !('appleSubscriptionId' in request.resource.data)
+        && !('appleOriginalTransactionId' in request.resource.data)
+        && !('appleTransactionId' in request.resource.data)
         && !('mockPremiumEnabled' in request.resource.data)
         && !('isAuthorizedTester' in request.resource.data);
 
@@ -129,6 +132,8 @@ service cloud.firestore {
           'subscriptionStatus',
           'subscriptionPlanId',
           'appleSubscriptionId',
+          'appleOriginalTransactionId',
+          'appleTransactionId',
           'razorpaySubscriptionId',
           'razorpayPaymentId',
           'razorpayOrderId',

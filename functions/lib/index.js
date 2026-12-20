@@ -22,7 +22,15 @@ exports.classifyGeminiError = classifyGeminiError;
 exports.calculateRequestTimeout = calculateRequestTimeout;
 exports.calculateSafeDelay = calculateSafeDelay;
 exports.getCandidateModels = getCandidateModels;
+exports.extractCandidateAssessmentContext = extractCandidateAssessmentContext;
+exports.inferDomainFromText = inferDomainFromText;
+exports.inferAssessmentDomain = inferAssessmentDomain;
+exports.buildAssessmentPrompt = buildAssessmentPrompt;
+exports.isQuestionRelevantToSkillAndDomain = isQuestionRelevantToSkillAndDomain;
+exports.validateAndFilterAssessmentQuestions = validateAndFilterAssessmentQuestions;
+exports.buildRelatedSkillsPrompt = buildRelatedSkillsPrompt;
 exports.handleGenerateAssessmentQuestions = handleGenerateAssessmentQuestions;
+exports.handleGetRelatedSkills = handleGetRelatedSkills;
 exports.generateStructuredFallbackGuidance = generateStructuredFallbackGuidance;
 exports.handleGetCareerReadinessGuidance = handleGetCareerReadinessGuidance;
 exports.executeAuthoritativeRecount = executeAuthoritativeRecount;
@@ -732,6 +740,423 @@ function getCandidateModels(envOverride) {
         "gemini-3.6-flash",
     ].filter((m, i, self) => Boolean(m && m.trim().length > 0 && self.indexOf(m) === i));
 }
+const DOMAIN_LABELS = {
+    hr: "Human Resources, Recruitment & People Operations",
+    finance: "Finance, Accounting & Financial Operations",
+    marketing: "Marketing, Brand & Growth",
+    sales: "Sales, Business Development & Client Management",
+    operations: "Business Operations, Supply Chain & Process Management",
+    management: "Management, Leadership & Workplace Communication",
+    technical: "Software Engineering, IT & Technical Systems",
+    general: "Professional Domain & Workplace Practice",
+};
+const HR_DOMAIN_PATTERN = /\b(hr|hrm|hrbp|shrm|hris|payroll|recruitment|recruiting|recruiter|talent\s+acquisition|talent\s+sourcing|candidate\s+sourcing|screening|interviewing|employee\s+relations|human\s+resources|onboarding|offboarding|compensation|benefits\s+administration|people\s+operations|people\s+ops|staffing|employer\s+branding|workforce\s+planning|performance\s+appraisal|labor\s+law|employment\s+law|ats|applicant\s+tracking)\b/i;
+const FINANCE_DOMAIN_PATTERN = /\b(finance|accounting|accountant|financial|bookkeeping|audit|auditing|tax|taxation|budgeting|forecasting|treasury|accounts\s+payable|accounts\s+receivable|fp&a|cfa|cpa|ifrs|gaap|banking|investment|corporate\s+finance|reconciliation|balance\s+sheet|ledger)\b/i;
+const MARKETING_DOMAIN_PATTERN = /\b(marketing|seo|sem|brand\s+management|content\s+strategy|social\s+media|copywriting|campaign|digital\s+marketing|demand\s+generation|product\s+marketing|public\s+relations|market\s+research|ppc|email\s+marketing|conversion\s+rate|ad\s+spend)\b/i;
+const SALES_DOMAIN_PATTERN = /\b(sales|business\s+development|account\s+executive|account\s+management|b2b\s+sales|b2c\s+sales|lead\s+generation|cold\s+calling|crm|pipeline\s+management|quota\s+attainment|closing|negotiation|customer\s+success|key\s+account|prospecting|upselling)\b/i;
+const OPERATIONS_DOMAIN_PATTERN = /\b(operations|supply\s+chain|logistics|procurement|inventory|vendor\s+management|process\s+improvement|six\s+sigma|lean|business\s+operations|facilities|sop|resource\s+planning|erp|sla)\b/i;
+const MANAGEMENT_DOMAIN_PATTERN = /\b(management|leadership|people\s+management|stakeholder\s+management|change\s+management|program\s+management|project\s+management|product\s+management|strategic\s+planning|conflict\s+resolution|team\s+leadership|communication|presentation|executive|coaching|mentoring)\b/i;
+const TECHNICAL_DOMAIN_PATTERN = /\b(software|programming|coding|developer|software\s+engineer(?:ing)?|python|java|javascript|typescript|c\+\+|c#|golang|rust|ruby|php|swift|kotlin|dart|flutter|react(?:\.?js)?|angular|vue(?:\.?js)?|node\.?js|next\.?js|sql|nosql|mongodb|postgresql|mysql|firebase|aws|azure|gcp|docker|kubernetes|ci\/cd|devops|git|linux|html|css|rest\s*api|graphql|microservice|machine\s+learning|deep\s+learning|data\s+science|cybersecurity|cloud\s+computing|data\s+structures|algorithms?|selenium|playwright|qa\s+automation|ui\s+toolkit|database|hardware)\b/i;
+const SOFTWARE_CODE_LEAKAGE_PATTERN = /(```|=>|\bfunction\s*\(|\b(?:const|let|var)\s+[a-z_$][\w$]*|\bpublic\s+static\s+void\b|\bselect\s+.+\s+from\b|<\/[a-z]+>|\b(?:javascript|typescript|python|golang|c\+\+|flutter|reactjs|react\.js|angular|vuejs|node\.?js|next\.?js|kubernetes|docker|pull\s+request|merge\s+conflict|git\s+commit|rest\s+api|graphql|sql\s+injection|nosql|microservices?|polymorphism|encapsulation|object-oriented\s+inheritance|class\s+inheritance|linked\s+list|binary\s+tree|hash\s+map|null\s+pointer|stack\s+trace|stack\s+overflow|compiler|jvm|virtual\s+dom|dom\s+manipulation|document\s+object\s+model|http\s+status|api\s+endpoint|json\s+payload|unit\s+test(?:ing)?|ci\/cd|devops|object-oriented|async\/await|mutex|deadlock|big[\s-]o|time\s+complexity|syntax\s+error|source\s+code|codebase|programming\s+language|software\s+engineering|software\s+architecture|debugging\s+code|database\s+schema|foreign\s+key)\b)/i;
+const WEB_MARKUP_TERMS_PATTERN = /\b(html|css)\b/i;
+const DOMAIN_RELEVANCE_PATTERNS = {
+    hr: /\b(hr|human\s+resources|recruit\w*|candidate\w*|talent|hiring|interview\w*|onboard\w*|offboard\w*|employee\w*|payroll|benefit\w*|compensation|salary|appraisal|performance|retention|attrition|turnover|compliance|labor|employment|workforce|policy|policies|leave|attendance|grievance|culture|engagement|diversity|inclusion|training|l&d|hris|ats|sourcing|offer|background\s+check|exit|manager|workplace|staff\w*)\b/i,
+    finance: /\b(financ\w*|account\w*|budget\w*|forecast\w*|audit\w*|tax\w*|revenue|expense\w*|profit|margin|cash\s*flow|ledger|balance\s+sheet|reconcil\w*|invoice\w*|payable|receivable|treasury|gaap|ifrs|capital|roi|valuation|compliance|payroll)\b/i,
+    marketing: /\b(market\w*|brand\w*|campaign\w*|content|seo|sem|social\s+media|audience|conversion|engagement|copy\w*|funnel|lead\w*|ctr|cpc|roas|impression\w*|analytics|positioning|messaging|channel\w*|email|pr|public\s+relations)\b/i,
+    sales: /\b(sales|sell\w*|client\w*|customer\w*|prospect\w*|lead\w*|pipeline|quota|deal\w*|negotiat\w*|objection\w*|closing|account\w*|crm|revenue|pitch|discovery|retention|renewal|upsell\w*|contract\w*|b2b|b2c)\b/i,
+    operations: /\b(operat\w*|process\w*|workflow\w*|supply\s+chain|logistic\w*|vendor\w*|procur\w*|inventory|quality|efficiency|bottleneck|kpi\w*|sla|sop|resource\w*|schedul\w*|capacity|lean|six\s+sigma|logistics|fulfillment)\b/i,
+    management: /\b(manag\w*|leader\w*|team\w*|stakeholder\w*|communicat\w*|conflict|feedback|delegat\w*|priorit\w*|decision|strategy|strategic|goal\w*|okr|kpi|project|milestone|coaching|alignment|collaboration|negotiat\w*|meeting|present\w*)\b/i,
+    technical: /\b(code|coding|program\w*|software|develop\w*|engineer\w*|system\w*|api|database|sql|query|algorithm|data|cloud|server|network|security|test\w*|debug\w*|deploy\w*|framework|library|toolkit|runtime|language|flutter|dart|react|python|java|javascript|typescript|docker|git|architecture|schema|hardware|os)\b/i,
+    general: /\w+/,
+};
+const SKILL_STOPWORDS = new Set([
+    "and",
+    "the",
+    "for",
+    "with",
+    "skill",
+    "skills",
+    "basic",
+    "basics",
+    "advanced",
+    "intermediate",
+    "fundamentals",
+    "principles",
+    "concepts",
+    "tools",
+    "management",
+    "operations",
+    "general",
+]);
+function parseCandidateDateMs(raw) {
+    if (raw == null)
+        return null;
+    if (typeof (raw === null || raw === void 0 ? void 0 : raw.toMillis) === "function") {
+        const ms = raw.toMillis();
+        return Number.isFinite(ms) ? ms : null;
+    }
+    if (typeof (raw === null || raw === void 0 ? void 0 : raw.toDate) === "function") {
+        const d = raw.toDate();
+        return d instanceof Date && Number.isFinite(d.getTime()) ? d.getTime() : null;
+    }
+    if (typeof raw === "number" && Number.isFinite(raw)) {
+        return raw;
+    }
+    if (typeof raw === "string" && raw.trim().length > 0) {
+        const ms = Date.parse(raw.trim());
+        return Number.isFinite(ms) ? ms : null;
+    }
+    return null;
+}
+/**
+ * Safely extracts non-sensitive domain and seniority context from candidates/{uid}.
+ * Missing or malformed fields gracefully yield empty defaults.
+ */
+function extractCandidateAssessmentContext(candidateData, selectedSkill) {
+    var _a, _b, _c, _d, _e;
+    if (!candidateData || typeof candidateData !== "object") {
+        return {
+            designation: "",
+            targetRole: "",
+            preferredIndustry: "",
+            workExperienceTitles: [],
+            experienceLevel: "",
+            skillLevel: "",
+        };
+    }
+    const designation = typeof candidateData.designation === "string" ? candidateData.designation.trim() : "";
+    const targetRole = typeof ((_a = candidateData.jobPreference) === null || _a === void 0 ? void 0 : _a.role) === "string"
+        ? candidateData.jobPreference.role.trim()
+        : "";
+    const preferredIndustry = typeof ((_b = candidateData.jobPreference) === null || _b === void 0 ? void 0 : _b.preferredIndustry) === "string"
+        ? candidateData.jobPreference.preferredIndustry.trim()
+        : "";
+    const titlesSet = new Set();
+    const workExperience = Array.isArray(candidateData.workExperience)
+        ? candidateData.workExperience
+        : [];
+    let totalExperienceMs = 0;
+    let hasMeasuredDuration = false;
+    const nowMs = Date.now();
+    const maxEntryMs = 50 * 365.25 * 24 * 60 * 60 * 1000;
+    for (const exp of workExperience) {
+        if (!exp || typeof exp !== "object")
+            continue;
+        const rawTitle = (_d = (_c = exp.jobTitle) !== null && _c !== void 0 ? _c : exp.title) !== null && _d !== void 0 ? _d : exp.role;
+        if (typeof rawTitle === "string" && rawTitle.trim().length > 0 && titlesSet.size < 5) {
+            titlesSet.add(rawTitle.trim());
+        }
+        const startMs = parseCandidateDateMs(exp.startDate);
+        if (startMs !== null) {
+            const endMs = (_e = parseCandidateDateMs(exp.endDate)) !== null && _e !== void 0 ? _e : (exp.isCurrent === true ? nowMs : null);
+            if (endMs !== null && endMs >= startMs) {
+                totalExperienceMs += Math.min(endMs - startMs, maxEntryMs);
+                hasMeasuredDuration = true;
+            }
+        }
+    }
+    let experienceLevel = typeof candidateData.experienceLevel === "string"
+        ? candidateData.experienceLevel.trim()
+        : "";
+    if (!experienceLevel && hasMeasuredDuration) {
+        const years = totalExperienceMs / (365.25 * 24 * 60 * 60 * 1000);
+        if (years < 1) {
+            experienceLevel = "Entry-level (<1 year)";
+        }
+        else if (years < 3) {
+            experienceLevel = "Early-career (1-3 years)";
+        }
+        else if (years < 6) {
+            experienceLevel = "Mid-level (3-6 years)";
+        }
+        else {
+            experienceLevel = "Senior (6+ years)";
+        }
+    }
+    else if (!experienceLevel &&
+        typeof candidateData.yearsOfExperience === "number" &&
+        Number.isFinite(candidateData.yearsOfExperience) &&
+        candidateData.yearsOfExperience >= 0) {
+        const years = candidateData.yearsOfExperience;
+        if (years < 1) {
+            experienceLevel = "Entry-level (<1 year)";
+        }
+        else if (years < 3) {
+            experienceLevel = "Early-career (1-3 years)";
+        }
+        else if (years < 6) {
+            experienceLevel = "Mid-level (3-6 years)";
+        }
+        else {
+            experienceLevel = "Senior (6+ years)";
+        }
+    }
+    let skillLevel = "";
+    if (selectedSkill && Array.isArray(candidateData.skills)) {
+        const normalizedTarget = selectedSkill.trim().toLowerCase();
+        for (const entry of candidateData.skills) {
+            if (entry && typeof entry === "object" && typeof entry.name === "string") {
+                if (entry.name.trim().toLowerCase() === normalizedTarget && typeof entry.level === "string") {
+                    skillLevel = entry.level.trim();
+                    break;
+                }
+            }
+        }
+    }
+    return {
+        designation,
+        targetRole,
+        preferredIndustry,
+        workExperienceTitles: Array.from(titlesSet),
+        experienceLevel,
+        skillLevel,
+    };
+}
+function inferDomainFromText(text) {
+    const normalized = (text || "").trim();
+    if (!normalized)
+        return "general";
+    // Check HR/non-technical domains before generic tech keywords so roles like
+    // "Technical Recruiter" or "HR Analytics" resolve to HR rather than engineering.
+    if (HR_DOMAIN_PATTERN.test(normalized))
+        return "hr";
+    if (FINANCE_DOMAIN_PATTERN.test(normalized))
+        return "finance";
+    if (MARKETING_DOMAIN_PATTERN.test(normalized))
+        return "marketing";
+    if (SALES_DOMAIN_PATTERN.test(normalized))
+        return "sales";
+    if (OPERATIONS_DOMAIN_PATTERN.test(normalized))
+        return "operations";
+    if (MANAGEMENT_DOMAIN_PATTERN.test(normalized))
+        return "management";
+    if (TECHNICAL_DOMAIN_PATTERN.test(normalized))
+        return "technical";
+    return "general";
+}
+const CROSS_DOMAIN_WORKPLACE_SKILL_PATTERN = /\b(communication|presentation|leadership|conflict\s+resolution|coaching|mentoring|team\s+leadership|stakeholder\s+management|negotiation|analytics|compliance|reporting|documentation|scheduling|time\s+management)\b/i;
+function inferAssessmentDomain(skill, context) {
+    const profileSummary = [
+        context.designation,
+        context.targetRole,
+        context.preferredIndustry,
+        ...context.workExperienceTitles,
+    ]
+        .filter(Boolean)
+        .join(" ");
+    const profileDomain = inferDomainFromText(profileSummary);
+    // For cross-domain workplace skills (e.g., "Communication", "Compliance", "Leadership"),
+    // prefer non-technical candidate domains (HR, Finance, Marketing, Sales, Operations)
+    // while keeping them out of coding/software-only framing if the profile is technical.
+    if (CROSS_DOMAIN_WORKPLACE_SKILL_PATTERN.test(skill) &&
+        !TECHNICAL_DOMAIN_PATTERN.test(skill) &&
+        !HR_DOMAIN_PATTERN.test(skill)) {
+        if (profileDomain !== "general" && profileDomain !== "technical") {
+            return profileDomain;
+        }
+        return inferDomainFromText(skill) !== "general"
+            ? inferDomainFromText(skill)
+            : "management";
+    }
+    // Primary focus is the selected skill itself.
+    const skillDomain = inferDomainFromText(skill);
+    if (skillDomain !== "general") {
+        return skillDomain;
+    }
+    // Disambiguate unrecognized general skills using the candidate's role and industry.
+    return profileDomain;
+}
+function buildAssessmentPrompt(skill, validatedDifficulty, questionCount, context, resolvedDomain) {
+    const trimmedSkill = skill.trim();
+    const contextLines = [];
+    if (context.designation)
+        contextLines.push(`- Current Designation: ${context.designation}`);
+    if (context.targetRole)
+        contextLines.push(`- Target Job Role: ${context.targetRole}`);
+    if (context.preferredIndustry)
+        contextLines.push(`- Preferred Industry: ${context.preferredIndustry}`);
+    if (context.workExperienceTitles.length > 0) {
+        contextLines.push(`- Prior / Current Roles: ${context.workExperienceTitles.join(", ")}`);
+    }
+    if (context.experienceLevel)
+        contextLines.push(`- Overall Experience Level: ${context.experienceLevel}`);
+    if (context.skillLevel)
+        contextLines.push(`- Self-Reported Skill Level: ${context.skillLevel}`);
+    const contextSection = contextLines.length > 0
+        ? `\nCandidate Profile Context (use ONLY to adapt domain framing and seniority; keep "${trimmedSkill}" as the primary subject):\n${contextLines.join("\n")}\n`
+        : "";
+    const domainRule = resolvedDomain === "technical"
+        ? `1. Focus strictly on "${trimmedSkill}" with realistic, practical ${DOMAIN_LABELS.technical} scenarios matching the candidate's context and ${validatedDifficulty} difficulty.`
+        : `1. Focus strictly on "${trimmedSkill}" within its actual professional domain (${DOMAIN_LABELS[resolvedDomain]}), using realistic workplace scenarios aligned with HR, recruitment, HR operations, finance, marketing, sales, business operations, management, or the relevant non-technical discipline. DO NOT generate programming, source code, software engineering, database, or DevOps questions unless "${trimmedSkill}" itself explicitly requires software or coding.`;
+    return `Generate ${questionCount} multiple-choice questions for a "${trimmedSkill}" skill assessment.
+Difficulty level: ${validatedDifficulty}.
+${contextSection}
+Rules:
+${domainRule}
+2. Every question must directly assess "${trimmedSkill}". Do not drift into unrelated skills or unrelated industries.
+3. Ensure all ${questionCount} questions cover distinct topics or scenarios with NO duplicate or near-duplicate questions.
+4. Provide exactly 4 distinct, non-empty options per question.
+5. Indicate the zero-based index of the correct answer (0, 1, 2, or 3).
+6. Provide a concise explanation (1-2 sentences) of why the correct answer is right.
+7. Return ONLY a JSON object matching this schema:
+{
+  "questions": [
+    {
+      "question": "string",
+      "options": ["string", "string", "string", "string"],
+      "correctAnswerIndex": number,
+      "explanation": "string"
+    }
+  ]
+}
+Do not include any markdown formatting like \`\`\`json ... \`\`\`, just the raw JSON object.`;
+}
+function extractSkillKeywords(skill) {
+    return skill
+        .toLowerCase()
+        .split(/[^a-z0-9+#.]+/)
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 3 && !SKILL_STOPWORDS.has(t));
+}
+const UNRELATED_OFFTOPIC_PATTERN = /\b(capital\s+city|solar\s+system|photosynthesis|mitosis|boiling\s+point|chemical\s+formula|periodic\s+table|world\s+war|ancient\s+rome|baking\s+temperature|human\s+anatomy|molecular\s+weight)\b/i;
+function isQuestionRelevantToSkillAndDomain(questionText, options, explanation, skill, resolvedDomain) {
+    const combined = `${questionText} ${options.join(" ")} ${explanation}`.trim();
+    const combinedLower = combined.toLowerCase();
+    // Reject AI refusals, prompt echoes, or placeholder text
+    if (/\b(as an ai|i cannot generate|cannot fulfill|lorem ipsum|placeholder question|sample question)\b/i.test(combined)) {
+        return false;
+    }
+    const skillTokens = extractSkillKeywords(skill);
+    const hasSkillTokenMatch = skillTokens.some((token) => combinedLower.includes(token));
+    // Reject blatant off-topic general trivia when it does not overlap the skill
+    if (!hasSkillTokenMatch && UNRELATED_OFFTOPIC_PATTERN.test(combined)) {
+        return false;
+    }
+    // Strictly block software engineering / coding leakage for non-technical domains,
+    // while allowing legitimate context overlap for tech-recruiting and SEO/email-marketing skills.
+    if (resolvedDomain !== "technical") {
+        const isTechRecruitingSkill = resolvedDomain === "hr" &&
+            /\b(technical\s+recruit\w*|it\s+recruit\w*|it\s+staffing|tech\s+sourc\w*)\b/i.test(skill);
+        const isMarkupMarketingSkill = resolvedDomain === "marketing" &&
+            /\b(seo|sem|email\s+marketing|html\s+email|web\s+analytics)\b/i.test(skill);
+        if (SOFTWARE_CODE_LEAKAGE_PATTERN.test(combined)) {
+            if (!(isTechRecruitingSkill && DOMAIN_RELEVANCE_PATTERNS.hr.test(combined))) {
+                return false;
+            }
+        }
+        if (!isMarkupMarketingSkill && WEB_MARKUP_TERMS_PATTERN.test(combined)) {
+            return false;
+        }
+    }
+    const matchesResolvedDomain = resolvedDomain !== "general" && DOMAIN_RELEVANCE_PATTERNS[resolvedDomain].test(combined);
+    // Reject questions that clearly drift into a competing specialist domain
+    // without matching the selected skill tokens or the expected domain vocabulary.
+    if (!hasSkillTokenMatch && !matchesResolvedDomain) {
+        if (resolvedDomain !== "technical" && TECHNICAL_DOMAIN_PATTERN.test(combined)) {
+            return false;
+        }
+        if (resolvedDomain !== "hr" && HR_DOMAIN_PATTERN.test(combined)) {
+            return false;
+        }
+        if (resolvedDomain !== "finance" && FINANCE_DOMAIN_PATTERN.test(combined)) {
+            return false;
+        }
+        if (resolvedDomain !== "marketing" && MARKETING_DOMAIN_PATTERN.test(combined)) {
+            return false;
+        }
+        if (resolvedDomain !== "sales" && SALES_DOMAIN_PATTERN.test(combined)) {
+            return false;
+        }
+    }
+    return true;
+}
+function validateAndFilterAssessmentQuestions(rawQuestions, skill, validatedDifficulty, candidateContext = {
+    designation: "",
+    targetRole: "",
+    preferredIndustry: "",
+    workExperienceTitles: [],
+    experienceLevel: "",
+    skillLevel: "",
+}, now = Date.now()) {
+    if (!Array.isArray(rawQuestions) || rawQuestions.length === 0)
+        return [];
+    const resolvedDomain = inferAssessmentDomain(skill, candidateContext);
+    const seenQuestionKeys = new Set();
+    const validated = [];
+    for (let idx = 0; idx < rawQuestions.length; idx++) {
+        const q = rawQuestions[idx];
+        if (!q || typeof q.question !== "string" || !Array.isArray(q.options)) {
+            continue;
+        }
+        const questionText = q.question.trim();
+        if (!questionText)
+            continue;
+        // Require exact 4 non-empty distinct options
+        if (q.options.length !== 4)
+            continue;
+        const sanitizedOptions = q.options
+            .map((opt) => String(opt !== null && opt !== void 0 ? opt : "").trim())
+            .filter((opt) => opt.length > 0);
+        if (sanitizedOptions.length !== 4)
+            continue;
+        const distinctOptionKeys = new Set(sanitizedOptions.map((o) => o.toLowerCase()));
+        if (distinctOptionKeys.size !== 4)
+            continue;
+        // Reject duplicate or near-duplicate questions
+        const normalizedQuestionKey = questionText
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, " ")
+            .trim();
+        if (!normalizedQuestionKey || seenQuestionKeys.has(normalizedQuestionKey)) {
+            continue;
+        }
+        const explanation = typeof q.explanation === "string" ? q.explanation.trim() : "";
+        if (!isQuestionRelevantToSkillAndDomain(questionText, sanitizedOptions, explanation, skill, resolvedDomain)) {
+            continue;
+        }
+        seenQuestionKeys.add(normalizedQuestionKey);
+        let correctIdx = typeof q.correctAnswerIndex === "number" && Number.isFinite(q.correctAnswerIndex)
+            ? Math.floor(q.correctAnswerIndex)
+            : 0;
+        if (correctIdx < 0 || correctIdx >= 4) {
+            correctIdx = 0;
+        }
+        validated.push({
+            id: `q_${now}_${validated.length + 1}`,
+            question: questionText,
+            options: sanitizedOptions,
+            correctAnswerIndex: correctIdx,
+            explanation,
+            skill: skill.trim(),
+            difficulty: validatedDifficulty,
+        });
+    }
+    return validated;
+}
+function buildRelatedSkillsPrompt(cleanedSkills, context, resolvedDomain) {
+    const profileLines = [];
+    if (context.designation)
+        profileLines.push(`Designation: ${context.designation}`);
+    if (context.targetRole)
+        profileLines.push(`Target Role: ${context.targetRole}`);
+    if (context.preferredIndustry)
+        profileLines.push(`Preferred Industry: ${context.preferredIndustry}`);
+    if (context.workExperienceTitles.length > 0) {
+        profileLines.push(`Experience Roles: ${context.workExperienceTitles.join(", ")}`);
+    }
+    const profileSection = profileLines.length > 0 ? `\nCandidate Profile:\n- ${profileLines.join("\n- ")}\n` : "";
+    const domainInstruction = resolvedDomain === "technical"
+        ? `Suggest 5 complementary skills aligned with their role, industry, and current technical stack.`
+        : `Suggest 5 complementary professional skills strictly aligned with their domain (${DOMAIN_LABELS[resolvedDomain]}), designation, industry, and existing skills. For HR/recruitment/operations/business candidates, recommend relevant HR, recruitment, people operations, compliance, or business skills — DO NOT suggest programming languages, software frameworks, or IT/engineering tools unless clearly part of their existing role or skills.`;
+    return `Given this candidate's existing skills: ${cleanedSkills.join(", ")}.
+${profileSection}
+${domainInstruction}
+Do not repeat any skill already listed.
+
+The output must be a valid JSON array of 5 strings.
+Example: ["Skill A", "Skill B", "Skill C", "Skill D", "Skill E"]
+Do not include any markdown formatting.`;
+}
 /**
  * Core handler for assessment question generation with shared AI trial quota integration.
  * Exported to allow focused unit testing with mock Firestore and fetch.
@@ -819,33 +1244,26 @@ async function handleGenerateAssessmentQuestions(request, firestoreDb = db, fetc
             default:
                 throw new https_1.HttpsError("internal", `Unexpected reservation state: ${reservation.action}`);
         }
-        // 4. API Key Verification
+        // 4. Fetch Candidate Domain & Role Context Safely (non-fatal if missing/unavailable)
+        let candidateContext = extractCandidateAssessmentContext(null);
+        try {
+            const candidateSnapshot = await firestoreDb.collection("candidates").doc(userId).get();
+            if (candidateSnapshot && candidateSnapshot.exists) {
+                candidateContext = extractCandidateAssessmentContext(candidateSnapshot.data(), skill.trim());
+            }
+        }
+        catch (contextErr) {
+            console.warn(`[generateAssessmentQuestions] Non-fatal error fetching candidate context for ${userId}:`, contextErr);
+        }
+        const resolvedDomain = inferAssessmentDomain(skill.trim(), candidateContext);
+        // 5. API Key Verification
         const apiKey = (process.env.GEMINI_API_KEY || "").trim();
         if (!apiKey) {
             throw new https_1.HttpsError("failed-precondition", "AI service is currently misconfigured.");
         }
-        // 5. Centrally Managed Active Models
+        // 6. Centrally Managed Active Models
         const candidateModels = getCandidateModels(process.env.GEMINI_MODEL);
-        const prompt = `Generate ${questionCount} multiple-choice questions for a "${skill.trim()}" assessment.
-Difficulty level: ${validatedDifficulty}.
-
-Rules:
-1. Provide realistic practical questions relevant to real-world software engineering scenarios.
-2. Provide exactly 4 distinct options per question.
-3. Indicate the zero-based index of the correct answer (0, 1, 2, or 3).
-4. Provide a concise explanation (1-2 sentences) of why the correct answer is right.
-5. Return ONLY a JSON object matching this schema:
-{
-  "questions": [
-    {
-      "question": "string",
-      "options": ["string", "string", "string", "string"],
-      "correctAnswerIndex": number,
-      "explanation": "string"
-    }
-  ]
-}
-Do not include any markdown formatting like \`\`\`json ... \`\`\`, just the raw JSON object.`;
+        const prompt = buildAssessmentPrompt(skill.trim(), validatedDifficulty, questionCount, candidateContext, resolvedDomain);
         let sanitizedQuestions = [];
         let lastErrorText = "";
         let hasExplicitDailyQuotaExhaustion = false;
@@ -854,7 +1272,7 @@ Do not include any markdown formatting like \`\`\`json ... \`\`\`, just the raw 
         const MAX_TOTAL_BUDGET_MS = 55000;
         const PER_REQUEST_TIMEOUT_MS = 20000;
         const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-        // 6. Resilient Model Cascade with Budget Control and Transient Retries
+        // 7. Resilient Model Cascade with Budget Control and Transient Retries
         modelLoop: for (const modelName of candidateModels) {
             const remainingBudget = MAX_TOTAL_BUDGET_MS - (Date.now() - startTime);
             if (remainingBudget < 5000) {
@@ -871,6 +1289,7 @@ Do not include any markdown formatting like \`\`\`json ... \`\`\`, just the raw 
                 }
                 const controller = new AbortController();
                 const timeoutId = setTimeout(() => controller.abort(), requestTimeoutMs);
+                let attemptValidCount = 0;
                 try {
                     const response = await fetchFn(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`, {
                         method: "POST",
@@ -924,36 +1343,17 @@ Do not include any markdown formatting like \`\`\`json ... \`\`\`, just the raw 
                                     const rawQuestions = Array.isArray(parsed === null || parsed === void 0 ? void 0 : parsed.questions)
                                         ? parsed.questions
                                         : (Array.isArray(parsed) ? parsed : []);
-                                    sanitizedQuestions = rawQuestions
-                                        .map((q, idx) => {
-                                        if (!q || typeof q.question !== "string" || !Array.isArray(q.options) || q.options.length < 2) {
-                                            return null;
-                                        }
-                                        const sanitizedOptions = q.options.map((opt) => String(opt || "").trim()).filter(Boolean);
-                                        if (sanitizedOptions.length < 2)
-                                            return null;
-                                        let correctIdx = typeof q.correctAnswerIndex === "number" ? Math.floor(q.correctAnswerIndex) : 0;
-                                        if (correctIdx < 0 || correctIdx >= sanitizedOptions.length) {
-                                            correctIdx = 0;
-                                        }
-                                        return {
-                                            id: `q_${Date.now()}_${idx + 1}`,
-                                            question: q.question.trim(),
-                                            options: sanitizedOptions,
-                                            correctAnswerIndex: correctIdx,
-                                            explanation: typeof q.explanation === "string" ? q.explanation.trim() : "",
-                                            skill: skill.trim(),
-                                            difficulty: validatedDifficulty,
-                                        };
-                                    })
-                                        .filter(Boolean);
-                                    if (sanitizedQuestions.length >= Math.min(questionCount, 5)) {
-                                        console.log(`[generateAssessmentQuestions] Successfully generated ${sanitizedQuestions.length} questions using model: ${modelName}`);
+                                    // Local per-attempt array prevents partial state leakage across retries/models
+                                    const attemptQuestions = validateAndFilterAssessmentQuestions(rawQuestions, skill, validatedDifficulty, candidateContext);
+                                    attemptValidCount = attemptQuestions.length;
+                                    if (attemptQuestions.length >= Math.min(questionCount, 5)) {
+                                        sanitizedQuestions = attemptQuestions;
+                                        console.log(`[generateAssessmentQuestions] Successfully generated ${sanitizedQuestions.length} validated questions using model: ${modelName} (domain: ${resolvedDomain})`);
                                         break modelLoop;
                                     }
                                     else {
-                                        console.warn(`[generateAssessmentQuestions] Model ${modelName} returned ${sanitizedQuestions.length} valid sanitized questions.`);
-                                        lastErrorText = `HTTP 200 returned ${sanitizedQuestions.length} valid questions matching schema`;
+                                        console.warn(`[generateAssessmentQuestions] Model ${modelName} returned ${attemptQuestions.length} valid relevant questions (minimum required: ${Math.min(questionCount, 5)}).`);
+                                        lastErrorText = `HTTP 200 returned ${attemptQuestions.length} valid questions matching schema and skill relevance`;
                                     }
                                 }
                                 catch (jsonErr) {
@@ -985,7 +1385,8 @@ Do not include any markdown formatting like \`\`\`json ... \`\`\`, just the raw 
                         console.warn(`[generateAssessmentQuestions] Model ${modelName} encountered non-retryable status ${status}. Skipping model.`);
                         break;
                     }
-                    const isTransientError = errClassification.isTransientError || (response.ok && sanitizedQuestions.length === 0);
+                    const isTransientError = errClassification.isTransientError ||
+                        (response.ok && attemptValidCount < Math.min(questionCount, 5));
                     if (isTransientError && attempt < maxModelRetries) {
                         const backoffMs = errClassification.retryDelayMs > 0
                             ? Math.min(errClassification.retryDelayMs, 2000)
@@ -1068,19 +1469,20 @@ Do not include any markdown formatting like \`\`\`json ... \`\`\`, just the raw 
 exports.generateAssessmentQuestions = (0, https_1.onCall)({ secrets: ["GEMINI_API_KEY"], region: "us-central1", timeoutSeconds: 120, memory: "512MiB" }, async (request) => {
     return handleGenerateAssessmentQuestions(request, db, fetch);
 });
-exports.getRelatedSkills = (0, https_1.onCall)({ secrets: ["GEMINI_API_KEY"], region: "us-central1" }, async (request) => {
+async function handleGetRelatedSkills(request, firestoreDb = db, fetchFn = fetch) {
     var _a, _b, _c, _d, _e;
     // 1. Authentication Check
-    if (!request.auth) {
+    if (!request.auth || !request.auth.uid) {
         throw new https_1.HttpsError("unauthenticated", "The function must be called while authenticated.");
     }
     const userId = request.auth.uid;
     try {
-        // 2. Authorization Check (Candidate verification)
-        const candidateDoc = await db.collection("candidates").doc(userId).get();
+        // 2. Authorization Check & Candidate Profile Context
+        const candidateDoc = await firestoreDb.collection("candidates").doc(userId).get();
         if (!candidateDoc.exists) {
             throw new https_1.HttpsError("permission-denied", "Candidate profile not found or unauthorized.");
         }
+        const candidateContext = extractCandidateAssessmentContext(candidateDoc.data());
         // 3. Payload and Input Validation
         const data = request.data;
         if (!data) {
@@ -1103,19 +1505,26 @@ exports.getRelatedSkills = (0, https_1.onCall)({ secrets: ["GEMINI_API_KEY"], re
             console.error("GEMINI_API_KEY secret is not configured on the backend.");
             throw new https_1.HttpsError("failed-precondition", "AI service is currently misconfigured.");
         }
-        // 5. Centrally Managed Active Models (Verified against Google API)
+        // 5. Infer Professional Domain from Candidate Profile + Current Skills
+        const profileSummary = [
+            candidateContext.designation,
+            candidateContext.targetRole,
+            candidateContext.preferredIndustry,
+            ...candidateContext.workExperienceTitles,
+        ]
+            .filter(Boolean)
+            .join(" ");
+        const profileDomain = inferDomainFromText(profileSummary);
+        const skillsDomain = inferDomainFromText(cleanedSkills.join(" "));
+        const resolvedDomain = profileDomain !== "general" ? profileDomain : skillsDomain;
+        // 6. Centrally Managed Active Models (Verified against Google API)
         const candidateModels = getCandidateModels(process.env.GEMINI_MODEL);
-        const prompt = `Given the following list of technical skills: ${cleanedSkills.join(", ")}.
-Suggest 5 related technical skills that this candidate would benefit from learning or might already know.
-
-The output must be a valid JSON array of strings.
-Example: ["Skill A", "Skill B", "Skill C"]
-Do not include any markdown formatting.`;
-        // 6. Invoke Gemini REST API with fallback
+        const prompt = buildRelatedSkillsPrompt(cleanedSkills, candidateContext, resolvedDomain);
+        // 7. Invoke Gemini REST API with fallback
         let responseText = "";
         for (const modelName of candidateModels) {
             try {
-                const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`, {
+                const response = await fetchFn(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`, {
                     method: "POST",
                     headers: {
                         "Content-Type": "application/json",
@@ -1147,13 +1556,10 @@ Do not include any markdown formatting.`;
             }
             catch (_) { }
         }
-        if (!responseText) {
-            return { relatedSkills: [] };
-        }
         if (!responseText || typeof responseText !== "string") {
             return { relatedSkills: [] };
         }
-        // 7. Parse and Filter Response
+        // 8. Parse and Domain-Filter Response
         let cleanJson = responseText.trim();
         if (cleanJson.startsWith("```")) {
             cleanJson = cleanJson
@@ -1173,11 +1579,27 @@ Do not include any markdown formatting.`;
         if (!Array.isArray(parsedSkills)) {
             return { relatedSkills: [] };
         }
-        const lowerExisting = new Set(cleanedSkills.map((s) => s.toLowerCase()));
-        const relatedSkills = parsedSkills
-            .map((s) => String(s).trim())
-            .filter((s) => s.length > 0 && !lowerExisting.has(s.toLowerCase()))
-            .slice(0, 5);
+        const seenSkills = new Set(cleanedSkills.map((s) => s.toLowerCase()));
+        const relatedSkills = [];
+        for (const raw of parsedSkills) {
+            const candidateSkill = String(raw !== null && raw !== void 0 ? raw : "").trim();
+            if (!candidateSkill)
+                continue;
+            const lower = candidateSkill.toLowerCase();
+            if (seenSkills.has(lower))
+                continue;
+            // Guard non-technical profiles from unexpected programming/engineering skill suggestions
+            if (resolvedDomain !== "technical" &&
+                (SOFTWARE_CODE_LEAKAGE_PATTERN.test(candidateSkill) ||
+                    (inferDomainFromText(candidateSkill) === "technical" &&
+                        !HR_DOMAIN_PATTERN.test(candidateSkill)))) {
+                continue;
+            }
+            seenSkills.add(lower);
+            relatedSkills.push(candidateSkill);
+            if (relatedSkills.length >= 5)
+                break;
+        }
         return {
             relatedSkills,
         };
@@ -1189,6 +1611,9 @@ Do not include any markdown formatting.`;
         console.error("Unhandled error in getRelatedSkills:", error);
         return { relatedSkills: [] };
     }
+}
+exports.getRelatedSkills = (0, https_1.onCall)({ secrets: ["GEMINI_API_KEY"], region: "us-central1" }, async (request) => {
+    return handleGetRelatedSkills(request, db, fetch);
 });
 exports.deleteUserAccount = (0, https_1.onCall)({ region: "us-central1" }, async (request) => {
     var _a, _b, _c, _d;
@@ -3153,6 +3578,7 @@ exports.onJobWritten = (0, firestore_1.onDocumentWritten)({ document: "jobs/{job
     }
 });
 __exportStar(require("./ai_cv"), exports);
+__exportStar(require("./apple_iap"), exports);
 __exportStar(require("./job_applications"), exports);
 __exportStar(require("./mentorship"), exports);
 //# sourceMappingURL=index.js.map
