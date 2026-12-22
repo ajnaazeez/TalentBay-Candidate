@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../controllers/auth_controller.dart';
+import '../widgets/success_stories_banner.dart';
 import '../../../../core/utils/firebase_error_handler.dart';
 import '../../../../core/utils/otp_flow_diagnostics.dart';
 import '../../../../core/utils/phone_utils.dart';
@@ -479,6 +480,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         ),
                       ),
                     ),
+
+                    const SizedBox(height: 24),
+                    const SuccessStoriesBanner(),
                   ],
                 ),
               ),

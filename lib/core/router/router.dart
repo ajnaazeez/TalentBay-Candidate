@@ -24,6 +24,7 @@ import '../../features/mentorship/views/candidate_mentorship_profile_screen.dart
 import '../../features/mentorship/views/mentorship_requests_screen.dart';
 import '../../features/mentorship/views/mentorship_chat_list_screen.dart';
 import '../../features/mentorship/views/mentorship_chat_screen.dart';
+import '../../features/ai_assistant/views/ai_assistant_screen.dart';
 
 bool isExternalFirebaseAuthCallbackUri(Uri uri) {
   final scheme = uri.scheme.toLowerCase();
@@ -214,6 +215,10 @@ final routerProvider = Provider<GoRouter>((ref) {
           final jobId = state.uri.queryParameters['jobId'];
           return CareerReadinessScreen(jobId: jobId);
         },
+      ),
+      GoRoute(
+        path: '/ai-assistant',
+        builder: (context, state) => const AiAssistantScreen(),
       ),
       GoRoute(
         path: '/mentorship',

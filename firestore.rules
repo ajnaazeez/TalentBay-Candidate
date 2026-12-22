@@ -646,6 +646,26 @@ service cloud.firestore {
       }
     }
 
+    /* ================= AI Assistant Threads & Support Tickets ================= */
+    // Threads and messages are written strictly server-side by Cloud Functions (Admin SDK).
+    // Only the authenticated owner can read their own thread/messages.
+    match /ai_assistant_threads/{userId} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow write: if false;
+
+      match /messages/{messageId} {
+        allow read: if request.auth != null && request.auth.uid == userId;
+        allow write: if false;
+      }
+    }
+
+    // Support tickets are created and updated (status/support replies) strictly server-side.
+    // Users may read only their own support tickets.
+    match /support_tickets/{ticketId} {
+      allow read: if request.auth != null && resource.data.uid == request.auth.uid;
+      allow write: if false;
+    }
+
     /* ================= Default Deny ================= */
     match /{document=**} {
       allow read, write: if false;

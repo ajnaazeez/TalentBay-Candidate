@@ -4418,7 +4418,9 @@ export const onJobWritten = onDocumentWritten(
   }
 );
 
+export * from "./ai_assistant";
 export * from "./ai_cv";
 export * from "./apple_iap";
 export * from "./job_applications";
 export * from "./mentorship";
+export * from "./candidateAiAssistant";

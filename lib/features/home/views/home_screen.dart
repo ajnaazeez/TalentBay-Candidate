@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import '../../../core/theme/app_colors.dart';
+import '../../ai_assistant/views/ai_assistant_screen.dart';
 import 'tabs/home_tab.dart';
 import 'tabs/activity_tab.dart';
 import 'tabs/explore_tab.dart';
@@ -69,6 +72,29 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _openAiAssistant() async {
+    final router = GoRouter.maybeOf(context);
+    if (router != null) {
+      final result = await router.push<Object?>('/ai-assistant');
+      if (result == 'open_activity' && mounted) {
+        _onItemTapped(1);
+      }
+      return;
+    }
+    final result = await Navigator.of(context).push<Object?>(
+      MaterialPageRoute(
+        builder: (_) => AiAssistantScreen(
+          onOpenActivityTab: () {
+            if (mounted) _onItemTapped(1);
+          },
+        ),
+      ),
+    );
+    if (result == 'open_activity' && mounted) {
+      _onItemTapped(1);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     debugPrint('[HOME_TRACE] HomeScreen build called (currentIndex: $_currentIndex)');
@@ -76,6 +102,15 @@ class _HomeScreenState extends State<HomeScreen> {
     return Scaffold(
       body: IndexedStack(index: _currentIndex, children: _tabs),
       extendBody: false,
+      floatingActionButton: FloatingActionButton.small(
+        heroTag: 'talentbay_ai_assistant_fab',
+        tooltip: 'Tara',
+        backgroundColor: AppColors.primaryBrand,
+        foregroundColor: Colors.white,
+        elevation: 4,
+        onPressed: _openAiAssistant,
+        child: const Icon(Icons.auto_awesome, size: 20),
+      ),
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
         children: [

@@ -3577,8 +3577,10 @@ exports.onJobWritten = (0, firestore_1.onDocumentWritten)({ document: "jobs/{job
         return;
     }
 });
+__exportStar(require("./ai_assistant"), exports);
 __exportStar(require("./ai_cv"), exports);
 __exportStar(require("./apple_iap"), exports);
 __exportStar(require("./job_applications"), exports);
 __exportStar(require("./mentorship"), exports);
+__exportStar(require("./candidateAiAssistant"), exports);
 //# sourceMappingURL=index.js.map
